@@ -2,7 +2,7 @@
 
 # 🎬 TikTok Optimizer & Y2Z Cloud Engine
 
-**Full Quality TikTok Uploads · 60 FPS Fast Original & 120 FPS Optical Flow Pro · Web FFmpeg Studio**
+**Full Quality TikTok Uploads · 60 FPS Fast Original & 120 FPS Optical Flow Pro · VIP Telegram Bot**
 
 <br/>
 
@@ -23,7 +23,7 @@
 <img src="https://img.shields.io/badge/Y2Z_Engine-v2.0-30ACC4?style=flat-square&labelColor=090D16" alt="Y2Z Engine v2.0"/>
 <img src="https://img.shields.io/badge/Deploy_on-Render-46E3B7?style=flat-square&logo=render&logoColor=black&labelColor=090D16" alt="Render"/>
 <img src="https://img.shields.io/badge/Cloud_Engine-Private_API-A855F7?style=flat-square&logo=huggingface&logoColor=white&labelColor=090D16" alt="Private Cloud API"/>
-<img src="https://img.shields.io/badge/FFmpeg-60FPS_%2F_120FPS-F43F5E?style=flat-square&logo=ffmpeg&logoColor=white&labelColor=090D16" alt="FFmpeg"/>
+<img src="https://img.shields.io/badge/Auth-Telegram_OIDC-26A5E4?style=flat-square&logo=telegram&logoColor=white&labelColor=090D16" alt="Telegram OIDC"/>
 
 </div>
 
@@ -32,10 +32,9 @@
 ## ✨ Key Features
 
 * **⚡ Y2Z Engine (Original · 60 FPS):** Fast H.264/AAC encoding (`yuv420p`, `BT.709`, `15 Mbps`, `faststart`) preserving original aspect ratio and crisp clarity.
-* **💎 Y2Z Engine (Pro · 120 FPS FFmpeg):** Optical Flow frame interpolation (`minterpolate`), Lanczos upscale, CAS sharpening, denoising, and `22 Mbps` anti-compression lock.
-* **🛠️ Web-based FFmpeg Studio:** Server-side presets for video enhancement, compression, format conversion, trimming, scaling, and audio extraction.
+* **💎 Y2Z Engine (Pro · 120 FPS FFmpeg):** Optical Flow frame interpolation, Lanczos upscale, CAS sharpening, denoising, and `22 Mbps` anti-compression lock.
+* **🔐 Telegram OpenID Login & VIP Bot:** Supports Telegram's OpenID Connect login (`telegram-login.js`) with automated **Free**, **Plus (1 Month)**, and **Pro (3 Months)** tier management and payment screenshot approval via Telegram Bot.
 * **📊 TikTok Analyzer & Best Times:** Inspect video metadata, resolution, FPS, codec, region, shadow-ban status, and optimal posting windows.
-* **🔐 Telegram Authentication & Tiers:** Seamless Telegram Login Widget integration with daily upload quotas (`Free`, `Booster`, `Premium`).
 
 ---
 
@@ -45,16 +44,14 @@ Render Dashboard ရှိ သင့် Web Service ရဲ့ **Environment** ta
 
 | Variable Key | Example Value | Description | Required |
 | :--- | :--- | :--- | :---: |
-| `PORT` | `10000` | Render server port (Default: `10000`) | ✅ |
-| `NODE_ENV` | `production` | Application environment mode | ✅ |
-| `FRONTEND_ORIGIN` | `https://your-site.example.com` | Frontend domain URL (CORS ခွင့်ပြုရန်) | ✅ |
+| `PORT` | `3000` | Render server port | ✅ |
+| `FRONTEND_ORIGIN` | `https://your-site.example.com` | Frontend root domain URL (နောက်ဆုံး `/` မထည့်ရ) | ✅ |
 | `SESSION_SECRET` | `y2z_super_secret_random_key_9988` | Cookie & Session လုံခြုံရေးအတွက် လျှို့ဝှက်စာသား | ✅ |
-| `TELEGRAM_BOT_TOKEN` | `7123456789:AAHxxxxxxxxxxxxxxxxxxxx` | `@BotFather` မှ ရရှိသော Bot Token | ✅ |
+| `TELEGRAM_BOT_TOKEN` | `7123456789:AAHxxxxxxxxxxxxxxxxxxxx` | `@BotFather` မှ ရရှိသော Bot Token အရှည် | ✅ |
 | `TELEGRAM_BOT_USERNAME` | `YourOptimizerBot` | Bot username (`@` မထည့်ရပါ) | ✅ |
-| `HF_VIDEO_ENHANCE_URL` | `https://your-username-your-space.hf.space` | Private Cloud Engine API Space URL | ✅ |
-| `PREMIUM_USER_IDS` | `123456789,987654321` | Premium (Unlimited) ရမည့် Telegram User IDs | ⬜ |
-| `BOOSTER_USER_IDS` | `555666777,888999000` | Booster (5/day) ရမည့် Telegram User IDs | ⬜ |
-| `TEMP_CLEANUP_MINUTES` | `10` | Server ပေါ်ရှိ ယာယီဖိုင်များ အလိုအလျောက် ဖျက်မည့်အချိန် | ⬜ |
+| `TELEGRAM_CLIENT_ID` | `7123456789` | Telegram Login Widget မှ Client ID (Bot ID) | ✅ |
+| `TELEGRAM_CLIENT_SECRET` | `your_telegram_client_secret_here` | Telegram Login Widget မှ Client Secret | ✅ |
+| `OWNER_ID` | `6010873017` | Bot Admin Panel နှင့် Payment Approve ရမည့် Owner ID | ✅ |
 
 ---
 
@@ -63,74 +60,11 @@ Render Dashboard ရှိ သင့် Web Service ရဲ့ **Environment** ta
 Render ရဲ့ **Add from .env** ခလုတ်ကို နှိပ်ပြီး အောက်ပါအတိုင်း တစ်ခါတည်း Copy & Paste ထည့်သွင်းနိုင်ပါသည်-
 
 ```env
-PORT=10000
-NODE_ENV=production
-FRONTEND_ORIGIN=https://your-site.example.com
+PORT=3000
+FRONTEND_ORIGIN=[https://your-site.example.com](https://your-site.example.com)
 SESSION_SECRET=change_this_to_a_long_random_string_2026
 TELEGRAM_BOT_TOKEN=your_telegram_bot_token_here
 TELEGRAM_BOT_USERNAME=your_bot_username_without_at
-HF_VIDEO_ENHANCE_URL=https://your-username-your-space.hf.space
-PREMIUM_USER_IDS=123456789
-BOOSTER_USER_IDS=987654321
-TEMP_CLEANUP_MINUTES=10
-```
-
----
-
-## 🛠️ Setup Checklist
-
-### 1. Telegram Bot Domain ချိတ်ဆက်ခြင်း
-1. Telegram တွင် `@BotFather` သို့ သွားပါ။
-2. `/setdomain` ကို ရိုက်ထည့်ပြီး သင့် Bot ကို ရွေးချယ်ပါ။
-3. သင့် Frontend Website Domain (ဥပမာ - `your-site.example.com`) ကို ပေးပို့ပါ။
-
-### 2. Frontend `config.js` ပြင်ဆင်ခြင်း
-Static Hosting ပေါ်ရှိ `config.js` ဖိုင်ထဲတွင် သင့် Backend နှင့် Cloud Engine URL များကို ထည့်သွင်းပါ-
-
-```javascript
-window.YEYINTZ_API_BASE = "https://your-backend-service.onrender.com";
-window.WEB_FFMPEG_API_URL = window.YEYINTZ_API_BASE;
-window.FFMPEG_API_URL = window.YEYINTZ_API_BASE;
-window.HF_VIDEO_ENHANCE_URL = "https://your-username-your-space.hf.space";
-```
-
----
-
-## 📁 Project Structure
-
-```text
-├── index.html          # Main TikTok Optimizer & Tiers Dashboard
-├── howto.html          # Step-by-Step Upload & Method Guide
-├── analytics.html      # TikTok Video Analyzer & Best Posting Times
-├── privacy.html        # Privacy Policy
-├── terms.html          # Terms of Use
-├── styles.css          # Apple Liquid Glass UI Design System
-├── config.js           # Backend & Cloud Engine Endpoints
-├── api-base.js         # Fetch & Credential Wrapper
-├── app.js              # Core Optimizer, Telegram Auth & Stream Logic
-├── ffmpeg-studio.js    # Web-based FFmpeg Preset Controller
-├── analytics.js        # TikTok Metadata & Best Time Renderer
-└── app.py              # Private API-Only Cloud Engine Server
-```
-
----
-
-<div align="center">
-
-### 👤 Connect with Creator
-
-<a href="https://www.tiktok.com/@yeyintz.aep" target="_blank">
-  <img src="https://img.shields.io/badge/Follow_on_TikTok-@yeyintz.aep-00F2FE?style=for-the-badge&logo=tiktok&logoColor=white&labelColor=050506" alt="TikTok"/>
-</a>
-<a href="https://t.me/YeYintZ_AEP" target="_blank">
-  <img src="https://img.shields.io/badge/Message_on_Telegram-@YeYintZ__AEP-26A5E4?style=for-the-badge&logo=telegram&logoColor=white&labelColor=0B192C" alt="Telegram"/>
-</a>
-<a href="https://github.com/yeyintzmm" target="_blank">
-  <img src="https://img.shields.io/badge/Follow_on_GitHub-@yeyintzmm-8B5CF6?style=for-the-badge&logo=github&logoColor=white&labelColor=111827" alt="GitHub"/>
-</a>
-
-<br/><br/>
-
-<sub>Not affiliated with TikTok. Temporary files are automatically purged after processing. Crafted by <b>@yeyintzmm</b> · <b>@yeyintz.aep</b></sub>
-
-</div>
+TELEGRAM_CLIENT_ID=your_telegram_client_id_here
+TELEGRAM_CLIENT_SECRET=your_telegram_client_secret_here
+OWNER_ID=6010873017

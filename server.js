@@ -11,11 +11,13 @@ const PORT = process.env.PORT || 3000;
 
 const BOT_TOKEN = (process.env.TELEGRAM_BOT_TOKEN || "").trim();
 const BOT_USERNAME = (process.env.TELEGRAM_BOT_USERNAME || "").replace(/^@/, "").trim();
+const CLIENT_ID = (process.env.TELEGRAM_CLIENT_ID || (BOT_TOKEN ? BOT_TOKEN.split(":")[0] : "")).trim();
+const CLIENT_SECRET = (process.env.TELEGRAM_CLIENT_SECRET || "").trim();
 const SESSION_SECRET = process.env.SESSION_SECRET || BOT_TOKEN || "yeyintz-secret-key";
 const ALLOWED_ORIGIN = (process.env.FRONTEND_ORIGIN || "https://yeyintz.site").replace(/\/+$/, "");
 const OWNER_ID = Number(process.env.OWNER_ID || 6010873017);
 
-// JSON Persistent DB (vip.py ပုံစံအတိုင်း db/users.json & db/payments.json)
+// JSON Persistent DB (db/users.json & db/payments.json)
 const DB_DIR = path.join(__dirname, "db");
 const USERS_DB_FILE = path.join(DB_DIR, "users.json");
 const PAYMENTS_DB_FILE = path.join(DB_DIR, "payments.json");
@@ -43,7 +45,7 @@ const dailyUsage = new Map();
 let totalOptimizations = 0;
 const dailyOptimizations = new Map();
 
-// Plans & Payment Accounts (vip.py / vipsql.py မှအတိုင်း)
+// Plans & Payment Accounts
 const PLANS = {
   plus: {
     key: "plus",
@@ -88,7 +90,6 @@ function getTierConfig(tierKey) {
 function resolveUserRecord(uid) {
   const id = String(uid);
   const rec = usersDb[id] || { id, username: "", display_name: "User", tier: "free", expire: null };
-  // Expire စစ်ဆေးခြင်း
   if (rec.expire && rec.tier !== "free") {
     const expTime = Date.parse(rec.expire);
     if (!Number.isNaN(expTime) && Date.now() > expTime) {
@@ -139,6 +140,81 @@ function verifyTelegramHash(data) {
   const secretKey = crypto.createHash("sha256").update(BOT_TOKEN).digest();
   const hmac = crypto.createHmac("sha256", secretKey).update(checkString).digest("hex");
   return hmac === hash;
+}
+
+function decodeJwtPayload(jwt) {
+  if (!jwt || typeof jwt !== "string" || !jwt.includes(".")) return null;
+  try {
+    const parts = jwt.split(".");
+    if (parts.length < 2) return null;
+    return JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
+  } catch {
+    return null;
+  }
+}
+
+async function resolveTelegramUserFromAuth(tgData) {
+  // 1. Legacy Telegram Widget (HMAC hash)
+  if (tgData && tgData.hash && verifyTelegramHash(tgData)) {
+    return {
+      id: String(tgData.id),
+      username: tgData.username || "",
+      display_name: [tgData.first_name, tgData.last_name].filter(Boolean).join(" ") || tgData.username || "User",
+      photo_url: tgData.photo_url || "",
+    };
+  }
+
+  // 2. OpenID Connect Direct id_token (from telegram-login.js popup)
+  if (tgData && tgData.id_token) {
+    const claims = decodeJwtPayload(tgData.id_token);
+    if (claims && claims.sub) {
+      return {
+        id: String(claims.sub),
+        username: claims.preferred_username || claims.username || "",
+        display_name: claims.name || [claims.given_name, claims.family_name].filter(Boolean).join(" ") || "User",
+        photo_url: claims.picture || "",
+      };
+    }
+  }
+
+  // 3. OpenID Connect Authorization Code Exchange (?code=...&redirect_uri=...)
+  if (tgData && tgData.code && CLIENT_ID && CLIENT_SECRET) {
+    const params = new URLSearchParams({
+      grant_type: "authorization_code",
+      code: String(tgData.code),
+      redirect_uri: String(tgData.redirect_uri || `${ALLOWED_ORIGIN}/engine/`),
+      client_id: CLIENT_ID,
+      client_secret: CLIENT_SECRET,
+    });
+    const tokenRes = await fetch("https://oauth.telegram.org/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: params.toString(),
+    });
+    const tokenJson = await tokenRes.json().catch(() => ({}));
+    const claims = decodeJwtPayload(tokenJson.id_token);
+    if (claims && claims.sub) {
+      return {
+        id: String(claims.sub),
+        username: claims.preferred_username || claims.username || "",
+        display_name: claims.name || [claims.given_name, claims.family_name].filter(Boolean).join(" ") || "User",
+        photo_url: claims.picture || "",
+      };
+    }
+  }
+
+  // 4. Direct user payload fallback from telegram-login.js SDK
+  if (tgData && (tgData.id || tgData.sub) && !tgData.hash) {
+    const uid = String(tgData.id || tgData.sub);
+    return {
+      id: uid,
+      username: tgData.username || tgData.preferred_username || "",
+      display_name: tgData.name || [tgData.first_name, tgData.last_name].filter(Boolean).join(" ") || tgData.username || "User",
+      photo_url: tgData.photo_url || tgData.picture || "",
+    };
+  }
+
+  return null;
 }
 
 function signToken(payload) {
@@ -195,8 +271,9 @@ function buildMePayload(userId) {
 
 app.get("/api/telegram-config", (req, res) => {
   res.json({
-    configured: Boolean(BOT_TOKEN && BOT_USERNAME),
+    configured: Boolean(BOT_TOKEN && (BOT_USERNAME || CLIENT_ID)),
     botUsername: BOT_USERNAME,
+    clientId: CLIENT_ID,
   });
 });
 
@@ -205,34 +282,38 @@ app.get("/api/me", (req, res) => {
   res.json(buildMePayload(session ? session.id : null));
 });
 
-app.post("/api/auth/telegram", (req, res) => {
-  const tgData = req.body || {};
-  if (!verifyTelegramHash(tgData)) {
-    return res.status(401).json({ ok: false, error: "Invalid Telegram authentication signature." });
+app.post("/api/auth/telegram", async (req, res) => {
+  try {
+    const verifiedUser = await resolveTelegramUserFromAuth(req.body || {});
+    if (!verifiedUser || !verifiedUser.id) {
+      return res.status(401).json({ ok: false, error: "Invalid Telegram authentication data." });
+    }
+
+    const id = String(verifiedUser.id);
+    const existing = resolveUserRecord(id);
+    const updated = {
+      ...existing,
+      id,
+      username: verifiedUser.username || existing.username || "",
+      display_name: verifiedUser.display_name || existing.display_name || "User",
+      photo_url: verifiedUser.photo_url || existing.photo_url || "",
+      last_login: new Date().toISOString(),
+    };
+    usersDb[id] = updated;
+    saveJson(USERS_DB_FILE, usersDb);
+
+    const token = signToken({ id });
+    res.cookie("y2z_session", token, {
+      httpOnly: true,
+      secure: true,
+      sameSite: "none",
+      maxAge: 30 * 24 * 60 * 60 * 1000,
+    });
+
+    res.json(buildMePayload(id));
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message || "Telegram auth error." });
   }
-
-  const id = String(tgData.id);
-  const existing = resolveUserRecord(id);
-  const updated = {
-    ...existing,
-    id,
-    username: tgData.username || existing.username || "",
-    display_name: [tgData.first_name, tgData.last_name].filter(Boolean).join(" ") || tgData.username || existing.display_name || "User",
-    photo_url: tgData.photo_url || existing.photo_url || "",
-    last_login: new Date().toISOString(),
-  };
-  usersDb[id] = updated;
-  saveJson(USERS_DB_FILE, usersDb);
-
-  const token = signToken({ id });
-  res.cookie("y2z_session", token, {
-    httpOnly: true,
-    secure: true,
-    sameSite: "none",
-    maxAge: 30 * 24 * 60 * 60 * 1000,
-  });
-
-  res.json(buildMePayload(id));
 });
 
 app.post("/api/record-usage", (req, res) => {
@@ -260,7 +341,7 @@ app.get("/", (req, res) => {
 // ===================== TELEGRAM BOT SYSTEM =====================
 if (BOT_TOKEN) {
   const bot = new TelegramBot(BOT_TOKEN, { polling: true });
-  const pendingSelection = new Map(); // userId -> { planKey, methodKey }
+  const pendingSelection = new Map();
 
   function registerChatUser(from) {
     if (!from) return null;
@@ -319,24 +400,19 @@ if (BOT_TOKEN) {
     return bot.sendMessage(chatId, text, { parse_mode: "Markdown", reply_markup: kb });
   }
 
-  // /start command (Website Buy Now မှ ?start=buy_plus / ?start=buy_pro ဖြင့် လာလျှင် တိုက်ရိုက် ဖွင့်ပေးမည်)
   bot.onText(/^\/start(?:\s+(.+))?/, (msg, match) => {
     const user = registerChatUser(msg.from);
-    const param = (match && match[1] ? match[1].trim().toLowerCase() : "");
+    const param = match && match[1] ? match[1].trim().toLowerCase() : "";
 
-    if (param === "buy_plus") {
-      return sendPlanDetails(msg.chat.id, "plus");
-    }
-    if (param === "buy_pro") {
-      return sendPlanDetails(msg.chat.id, "pro");
-    }
+    if (param === "buy_plus") return sendPlanDetails(msg.chat.id, "plus");
+    if (param === "buy_pro") return sendPlanDetails(msg.chat.id, "pro");
 
     const tierCfg = getTierConfig(user.tier);
     const expText = user.expire ? ` (Expire: ${user.expire})` : "";
     const kb = {
       inline_keyboard: [
         [{ text: "💎 Plus / Pro Plan ဝယ်ယူရန်", callback_data: "show_plans" }],
-        [{ text: "🌐 Website ဖွင့်ရန်", url: ALLOWED_ORIGIN }],
+        [{ text: "🌐 Website ဖွင့်ရန်", url: `${ALLOWED_ORIGIN}/engine/` }],
       ],
     };
     if (msg.from.id === OWNER_ID) {
@@ -353,7 +429,6 @@ if (BOT_TOKEN) {
     );
   });
 
-  // Owner /panel command
   bot.onText(/^\/panel/, (msg) => {
     if (msg.from.id !== OWNER_ID) return;
     sendAdminPanel(msg.chat.id, null, 0);
@@ -421,7 +496,6 @@ if (BOT_TOKEN) {
     bot.editMessageText(text, { chat_id: chatId, message_id: messageId, parse_mode: "Markdown", reply_markup: kb });
   }
 
-  // Callback Queries (User & Admin Inline Buttons)
   bot.on("callback_query", async (call) => {
     const data = call.data || "";
     const chatId = call.message.chat.id;
@@ -461,7 +535,6 @@ if (BOT_TOKEN) {
         );
       }
 
-      // Owner Admin Callbacks
       if (call.from.id === OWNER_ID) {
         if (data.startsWith("admin_panel_")) {
           const page = Number(data.replace("admin_panel_", "")) || 0;
@@ -490,7 +563,6 @@ if (BOT_TOKEN) {
           return sendAdminUserDetail(chatId, msgId, targetUid, Number(pageStr) || 0);
         }
 
-        // Payment Approve / Reject (vip.py ပုံစံအတိုင်း)
         if (data.startsWith("approve_") || data.startsWith("reject_")) {
           const [, actionTier, pid] = data.split("_");
           const payment = paymentsDb[pid];
@@ -505,7 +577,6 @@ if (BOT_TOKEN) {
             return bot.editMessageText(`❌ Payment Rejected (User: ${payment.user_id})`, { chat_id: chatId, message_id: msgId });
           }
 
-          // Confirm Plus or Pro
           payment.status = "approved";
           payment.approved_tier = actionTier;
           saveJson(PAYMENTS_DB_FILE, paymentsDb);
@@ -533,8 +604,7 @@ if (BOT_TOKEN) {
     }
   });
 
-  // User Screenshot ပို့လာသည့်အခါ Owner ဆီ Inline Button ဖြင့် ပို့ပေးခြင်း
-  bot.on("photo", (msg) => {
+  bot.on("photo", async (msg) => {
     const user = registerChatUser(msg.from);
     const sel = pendingSelection.get(user.id) || { planKey: "plus", methodKey: "kpay" };
     const plan = PLANS[sel.planKey] || PLANS.plus;
@@ -561,24 +631,25 @@ if (BOT_TOKEN) {
       ],
     };
 
-    bot.sendMessage(
-      OWNER_ID,
-      `💰 *New Payment Request*\n\n` +
-        `👤 User: *${user.display_name}* (${user.username ? "@" + user.username : "no username"})\n` +
+    const photoFileId = msg.photo[msg.photo.length - 1].file_id;
+    await bot.sendPhoto(OWNER_ID, photoFileId, {
+      caption:
+        `💰 *New Payment Request*\n\n` +
+        `👤 User: *${user.display_name}* (${user.username ? "@" + user.username : "No username"})\n` +
         `🆔 ID: \`${user.id}\`\n` +
-        `📦 Requested Plan: *${plan.label} (${plan.price})*\n` +
+        `💎 Plan: *${plan.label} (${plan.durationLabel})* — ${plan.price}\n` +
         `💳 Method: *${pay.label}*`,
-      { parse_mode: "Markdown", reply_markup: kb }
-    );
-    bot.forwardMessage(OWNER_ID, msg.chat.id, msg.message_id);
+      parse_mode: "Markdown",
+      reply_markup: kb,
+    }).catch(() => {});
 
     bot.sendMessage(
       msg.chat.id,
-      "⏳ သင့်ငွေလွှဲ Screenshot ကို Admin ဆီ ပို့ပေးပြီးပါပြီ။\nစစ်ဆေးပြီးသည်နှင့် ချက်ချင်း Plan ဖွင့်ပေးပါမည် 🙏"
+      `📩 သင့်ငွေလွှဲ Screenshot ကို လက်ခံရရှိပါပြီ။\nAdmin မှ စစ်ဆေးပြီး မကြာမီ Plan ဖွင့်ပေးပါမည် ⏳`
     );
   });
 }
 
 app.listen(PORT, () => {
-  console.log(`Server + Telegram Bot running on port ${PORT}`);
+  console.log(`YeYintZ Auth + VIP Bot Backend listening on port ${PORT}`);
 });
