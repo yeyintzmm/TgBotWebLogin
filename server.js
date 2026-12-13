@@ -1,12 +1,9 @@
 "use strict";
 
-try { require("dotenv").config(); } catch {}
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const express = require("express");
-const cors = require("cors");
-const cookieParser = require("cookie-parser");
 const TelegramBot = require("node-telegram-bot-api");
 
 const app = express();
@@ -158,32 +155,48 @@ function verifySession(token) {
   }
 }
 
-// ── Express Middleware ──
+function parseCookies(cookieHeader) {
+  const list = {};
+  if (!cookieHeader) return list;
+  cookieHeader.split(";").forEach((pair) => {
+    const idx = pair.indexOf("=");
+    if (idx > -1) {
+      const key = pair.slice(0, idx).trim();
+      const val = pair.slice(idx + 1).trim();
+      list[key] = decodeURIComponent(val);
+    }
+  });
+  return list;
+}
+
+// ── Express Middleware (Built-in CORS & Cookie Parser) ──
 app.set("trust proxy", 1);
 app.use(express.json());
-app.use(cookieParser());
-app.use(
-  cors({
-    origin: (origin, cb) => {
-      if (!origin || origin === ALLOWED_ORIGIN || origin.endsWith(".yeyintz.site")) {
-        return cb(null, true);
-      }
-      return cb(null, true);
-    },
-    credentials: true
-  })
-);
 
-function authMiddleware(req, _res, next) {
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  if (origin) {
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Vary", "Origin");
+  } else {
+    res.setHeader("Access-Control-Allow-Origin", ALLOWED_ORIGIN);
+  }
+  res.setHeader("Access-Control-Allow-Credentials", "true");
+  res.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization");
+  if (req.method === "OPTIONS") return res.sendStatus(204);
+  next();
+});
+
+app.use((req, _res, next) => {
   const header = req.headers.authorization || "";
   const bearer = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
-  const cookieToken = req.cookies && req.cookies.y2z_session;
+  const cookies = parseCookies(req.headers.cookie);
+  const cookieToken = cookies.y2z_session;
   const session = verifySession(bearer || cookieToken);
   req.userId = session && session.id ? String(session.id) : null;
   next();
-}
-
-app.use(authMiddleware);
+});
 
 // ── Telegram OIDC / Login Verification ──
 function verifyLegacyTelegramHash(data) {
@@ -324,12 +337,10 @@ app.post("/api/auth/telegram", async (req, res) => {
     saveJson(USERS_DB_FILE, usersDb);
 
     const sessionToken = signSession({ id: tgUser.id, ts: Date.now() });
-    res.cookie("y2z_session", sessionToken, {
-      httpOnly: true,
-      secure: true,
-      sameSite: "none",
-      maxAge: 30 * 24 * 60 * 60 * 1000
-    });
+    res.setHeader(
+      "Set-Cookie",
+      `y2z_session=${sessionToken}; Path=/; Max-Age=${30 * 24 * 60 * 60}; HttpOnly; Secure; SameSite=None`
+    );
 
     const cfg = TIER_CONFIG[updated.tier] || TIER_CONFIG.free;
     const usage = getUserUsage(tgUser.id);
@@ -370,7 +381,7 @@ app.post("/api/record-usage", (req, res) => {
 });
 
 app.post("/api/logout", (_req, res) => {
-  res.clearCookie("y2z_session", { httpOnly: true, secure: true, sameSite: "none" });
+  res.setHeader("Set-Cookie", "y2z_session=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None");
   res.json({ ok: true });
 });
 
@@ -565,4 +576,32 @@ if (BOT_TOKEN) {
       const targetId = data.replace("adm_pro_", "");
       setUserTier(targetId, "pro", 90);
       await bot.answerCallbackQuery(query.id, { text: "Pro Activated!" });
-      await bot.sendMessage(query.message.c
+      await bot.sendMessage(query.message.chat.id, `💎 User <code>${targetId}</code> upgraded to <b>PRO (90 Days)</b>.`, { parse_mode: "HTML" });
+      await bot.sendMessage(targetId, "🎉 သင်၏ <b>Pro (3 Months)</b> Plan ကို Admin မှ အတည်ပြုပေးလိုက်ပါပြီ! 120 FPS Pro နှင့် Unlimited Upload ကို ချက်ချင်း သုံးနိုင်ပါပြီ။", { parse_mode: "HTML" }).catch(() => {});
+    } else if (data.startsWith("adm_free_")) {
+      const targetId = data.replace("adm_free_", "");
+      setUserTier(targetId, "free", null);
+      await bot.answerCallbackQuery(query.id, { text: "Set to Free." });
+      await bot.sendMessage(query.message.chat.id, `🆓 User <code>${targetId}</code> set to <b>FREE</b>.`, { parse_mode: "HTML" });
+    } else if (data.startsWith("adm_rst_")) {
+      const targetId = data.replace("adm_rst_", "");
+      resetUserUsage(targetId);
+      await bot.answerCallbackQuery(query.id, { text: "Usage Reset!" });
+      await bot.sendMessage(query.message.chat.id, `🔄 User <code>${targetId}</code> usage counter reset to 0.`, { parse_mode: "HTML" });
+    } else if (data.startsWith("adm_del_")) {
+      const targetId = data.replace("adm_del_", "");
+      deleteUserData(targetId);
+      await bot.answerCallbackQuery(query.id, { text: "User & Data Deleted!", show_alert: true });
+      await bot.sendMessage(query.message.chat.id, `🗑 User <code>${targetId}</code> ၏ Account နှင့် Data အားလုံးကို ဖျက်လိုက်ပါပြီ။`, { parse_mode: "HTML" });
+    } else if (data.startsWith("adm_rej_")) {
+      const targetId = data.replace("adm_rej_", "");
+      await bot.answerCallbackQuery(query.id, { text: "Rejected." });
+      await bot.sendMessage(query.message.chat.id, `❌ Rejected payment for <code>${targetId}</code>.`, { parse_mode: "HTML" });
+      await bot.sendMessage(targetId, "❌ သင်ပို့ထားသော ငွေလွှဲ Screenshot ကို အတည်မပြုနိုင်ပါ။ ကျေးဇူးပြု၍ Admin ထံ ဆက်သွယ်ပေးပါ။").catch(() => {});
+    }
+  });
+}
+
+app.listen(PORT, () => {
+  console.log(`YeYintZ Auth + VIP Bot Backend running on port ${PORT}`);
+});
