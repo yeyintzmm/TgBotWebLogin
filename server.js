@@ -1,6 +1,6 @@
 "use strict";
 
-require("dotenv").config();
+try { require("dotenv").config(); } catch {}
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
@@ -565,32 +565,4 @@ if (BOT_TOKEN) {
       const targetId = data.replace("adm_pro_", "");
       setUserTier(targetId, "pro", 90);
       await bot.answerCallbackQuery(query.id, { text: "Pro Activated!" });
-      await bot.sendMessage(query.message.chat.id, `💎 User <code>${targetId}</code> upgraded to <b>PRO (90 Days)</b>.`, { parse_mode: "HTML" });
-      await bot.sendMessage(targetId, "🎉 သင်၏ <b>Pro (3 Months)</b> Plan ကို Admin မှ အတည်ပြုပေးလိုက်ပါပြီ! 120 FPS Pro နှင့် Unlimited Upload ကို ချက်ချင်း သုံးနိုင်ပါပြီ။", { parse_mode: "HTML" }).catch(() => {});
-    } else if (data.startsWith("adm_free_")) {
-      const targetId = data.replace("adm_free_", "");
-      setUserTier(targetId, "free", null);
-      await bot.answerCallbackQuery(query.id, { text: "Set to Free." });
-      await bot.sendMessage(query.message.chat.id, `🆓 User <code>${targetId}</code> set to <b>FREE</b>.`, { parse_mode: "HTML" });
-    } else if (data.startsWith("adm_rst_")) {
-      const targetId = data.replace("adm_rst_", "");
-      resetUserUsage(targetId);
-      await bot.answerCallbackQuery(query.id, { text: "Usage Reset!" });
-      await bot.sendMessage(query.message.chat.id, `🔄 User <code>${targetId}</code> usage counter reset to 0.`, { parse_mode: "HTML" });
-    } else if (data.startsWith("adm_del_")) {
-      const targetId = data.replace("adm_del_", "");
-      deleteUserData(targetId);
-      await bot.answerCallbackQuery(query.id, { text: "User & Data Deleted!", show_alert: true });
-      await bot.sendMessage(query.message.chat.id, `🗑 User <code>${targetId}</code> ၏ Account နှင့် Data အားလုံးကို ဖျက်လိုက်ပါပြီ။`, { parse_mode: "HTML" });
-    } else if (data.startsWith("adm_rej_")) {
-      const targetId = data.replace("adm_rej_", "");
-      await bot.answerCallbackQuery(query.id, { text: "Rejected." });
-      await bot.sendMessage(query.message.chat.id, `❌ Rejected payment for <code>${targetId}</code>.`, { parse_mode: "HTML" });
-      await bot.sendMessage(targetId, "❌ သင်ပို့ထားသော ငွေလွှဲ Screenshot ကို အတည်မပြုနိုင်ပါ။ ကျေးဇူးပြု၍ Admin ထံ ဆက်သွယ်ပေးပါ။").catch(() => {});
-    }
-  });
-}
-
-app.listen(PORT, () => {
-  console.log(`YeYintZ Auth + VIP Bot Backend running on port ${PORT}`);
-});
+      await bot.sendMessage(query.message.c
