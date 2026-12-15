@@ -14,7 +14,11 @@ const BOT_USERNAME = String(process.env.TELEGRAM_BOT_USERNAME || "").replace(/^@
 const CLIENT_ID = String(process.env.TELEGRAM_CLIENT_ID || "").trim();
 const OWNER_ID = String(process.env.OWNER_ID || "6010873017").trim();
 const SESSION_SECRET = String(process.env.SESSION_SECRET || "yeyintz-secret-key-change-me").trim();
-const ALLOWED_ORIGIN = String(process.env.ALLOWED_ORIGIN || "https://yeyintz.site").trim();
+const ALLOWED_ORIGINS = new Set(
+  String(process.env.ALLOWED_ORIGIN || "https://yeyintz.site,https://www.yeyintz.site")
+    .split(",").map((value) => value.trim().replace(/\/+$/, "")).filter(Boolean)
+);
+const PRIMARY_ORIGIN = Array.from(ALLOWED_ORIGINS)[0] || "https://yeyintz.site";
 
 const KPAY_NUMBER = String(process.env.KPAY_NUMBER || "09xxxxxxxxx").trim();
 const KPAY_NAME = String(process.env.KPAY_NAME || "Ye Yint").trim();
@@ -42,22 +46,22 @@ function loadJson(file, fallback) {
 const DEFAULT_UI_THEME = {
   glassAlpha: 0.52,
   glassBlur: 10,
-  rimGlow: 0.28,
-  rimSpeed: 9,
+  rimGlow: 0.25,
+  rimSpeed: 10,
   rimColor1: "#38bdf8",
   rimColor2: "#818cf8",
-  dotSpacing: 26,
-  dotSize: 1.55,
-  dotIdleAlpha: 0.14,
-  rippleSpeed: 5.6,
-  rippleMaxRadius: 260,
-  rippleGlow: 1.0,
+  dotSpacing: 40,
+  dotSize: 1.1,
+  dotIdleAlpha: 0.08,
+  rippleSpeed: 6.5,
+  rippleMaxRadius: 240,
+  rippleGlow: 0.75,
   autoLightEnabled: true,
-  autoLightSpeed: 5,
+  autoLightSpeed: 3.5,
   dotColorCount: 3,
   dotColors: ["#38bdf8", "#818cf8", "#2dd4bf", "#60a5fa", "#c084fc"],
-  snowCount: 42,
-  snowSpeed: 1.0,
+  snowCount: 18,
+  snowSpeed: 0.9,
   snowColor: "#ffffff"
 };
 
@@ -106,24 +110,24 @@ function sanitizeUiThemeConfig(input) {
   const dotColors = DEFAULT_UI_THEME.dotColors.map((defHex, idx) => cleanHex(rawColors[idx], defHex));
 
   return {
-    glassAlpha: clamp(src.glassAlpha, 0.1, 0.92, DEFAULT_UI_THEME.glassAlpha),
-    glassBlur: clamp(src.glassBlur, 0, 32, DEFAULT_UI_THEME.glassBlur),
+    glassAlpha: clamp(src.glassAlpha, 0, 0.95, DEFAULT_UI_THEME.glassAlpha),
+    glassBlur: clamp(src.glassBlur, 0, 28, DEFAULT_UI_THEME.glassBlur),
     rimGlow: clamp(src.rimGlow, 0, 1, DEFAULT_UI_THEME.rimGlow),
-    rimSpeed: clamp(src.rimSpeed, 2, 20, DEFAULT_UI_THEME.rimSpeed),
+    rimSpeed: clamp(src.rimSpeed, 0, 40, DEFAULT_UI_THEME.rimSpeed),
     rimColor1: cleanHex(src.rimColor1, DEFAULT_UI_THEME.rimColor1),
     rimColor2: cleanHex(src.rimColor2, DEFAULT_UI_THEME.rimColor2),
-    dotSpacing: clamp(src.dotSpacing, 14, 48, DEFAULT_UI_THEME.dotSpacing),
-    dotSize: clamp(src.dotSize, 0.8, 4.0, DEFAULT_UI_THEME.dotSize),
-    dotIdleAlpha: clamp(src.dotIdleAlpha, 0, 0.6, DEFAULT_UI_THEME.dotIdleAlpha),
-    rippleSpeed: clamp(src.rippleSpeed, 1.2, 15.0, DEFAULT_UI_THEME.rippleSpeed),
-    rippleMaxRadius: clamp(src.rippleMaxRadius, 80, 500, DEFAULT_UI_THEME.rippleMaxRadius),
-    rippleGlow: clamp(src.rippleGlow, 0.1, 2.0, DEFAULT_UI_THEME.rippleGlow),
+    dotSpacing: clamp(src.dotSpacing, 0, 80, DEFAULT_UI_THEME.dotSpacing),
+    dotSize: clamp(src.dotSize, 0, 4.5, DEFAULT_UI_THEME.dotSize),
+    dotIdleAlpha: clamp(src.dotIdleAlpha, 0, 0.8, DEFAULT_UI_THEME.dotIdleAlpha),
+    rippleSpeed: clamp(src.rippleSpeed, 0, 30, DEFAULT_UI_THEME.rippleSpeed),
+    rippleMaxRadius: clamp(src.rippleMaxRadius, 0, 700, DEFAULT_UI_THEME.rippleMaxRadius),
+    rippleGlow: clamp(src.rippleGlow, 0, 3.0, DEFAULT_UI_THEME.rippleGlow),
     autoLightEnabled: src.autoLightEnabled !== undefined ? Boolean(src.autoLightEnabled) : DEFAULT_UI_THEME.autoLightEnabled,
-    autoLightSpeed: clamp(src.autoLightSpeed, 1, 15, DEFAULT_UI_THEME.autoLightSpeed),
-    dotColorCount: Math.round(clamp(src.dotColorCount, 1, 5, DEFAULT_UI_THEME.dotColorCount)),
+    autoLightSpeed: clamp(src.autoLightSpeed, 0, 30, DEFAULT_UI_THEME.autoLightSpeed),
+    dotColorCount: Math.round(clamp(src.dotColorCount, 0, 5, DEFAULT_UI_THEME.dotColorCount)),
     dotColors,
-    snowCount: Math.round(clamp(src.snowCount, 0, 140, DEFAULT_UI_THEME.snowCount)),
-    snowSpeed: clamp(src.snowSpeed, 0.1, 3.0, DEFAULT_UI_THEME.snowSpeed),
+    snowCount: Math.round(clamp(src.snowCount, 0, 200, DEFAULT_UI_THEME.snowCount)),
+    snowSpeed: clamp(src.snowSpeed, 0, 10.0, DEFAULT_UI_THEME.snowSpeed),
     snowColor: cleanHex(src.snowColor, DEFAULT_UI_THEME.snowColor)
   };
 }
@@ -142,7 +146,7 @@ function todayUTC() {
 const TIER_CONFIG = {
   free: { tier: "free", tierLabel: "Free", tierMB: 150, tierRes: "1080p", tierFPS: 60, dailyLimit: 3 },
   plus: { tier: "plus", tierLabel: "Plus", tierMB: 250, tierRes: "1440p", tierFPS: 60, dailyLimit: 10 },
-  pro:  { tier: "pro",  tierLabel: "Pro",  tierMB: 500, tierRes: "1080p", tierFPS: 120, dailyLimit: null }
+  pro:  { tier: "pro",  tierLabel: "Pro",  tierMB: 500, tierRes: "4K",    tierFPS: 120, dailyLimit: null }
 };
 
 const TIER_RANK = { free: 0, plus: 1, pro: 2 };
@@ -387,13 +391,11 @@ app.set("trust proxy", 1);
 app.use(express.json());
 
 app.use((req, res, next) => {
-  const origin = req.headers.origin;
-  if (origin) {
-    res.setHeader("Access-Control-Allow-Origin", origin);
-    res.setHeader("Vary", "Origin");
-  } else {
-    res.setHeader("Access-Control-Allow-Origin", ALLOWED_ORIGIN);
-  }
+  const origin = String(req.headers.origin || "").replace(/\/+$/, "");
+  const allowed = !origin || ALLOWED_ORIGINS.has(origin);
+  if (!allowed) return res.status(403).json({ ok: false, error: "Origin not allowed" });
+  res.setHeader("Access-Control-Allow-Origin", origin || PRIMARY_ORIGIN);
+  res.setHeader("Vary", "Origin");
   res.setHeader("Access-Control-Allow-Credentials", "true");
   res.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization,Cache-Control");
@@ -450,7 +452,9 @@ async function syncTelegramProfilePhoto(uid, fallbackPhotoUrl = null, force = fa
         rec.tg_photo_file_id = null;
         rec.has_avatar = false;
       }
-    } catch {}
+    } catch {
+      // Ignore if bot hasn't interacted yet
+    }
   }
 
   if (updated && usersDb[id]) {
@@ -648,7 +652,7 @@ app.post("/api/auth/telegram", async (req, res) => {
         body: new URLSearchParams({
           grant_type: "authorization_code",
           code: String(body.code),
-          redirect_uri: String(body.redirect_uri || `${ALLOWED_ORIGIN}/engine/`)
+          redirect_uri: String(body.redirect_uri || `${PRIMARY_ORIGIN}/engine/`)
         })
       });
       const tokenJson = await tokenRes.json();
@@ -912,7 +916,7 @@ if (bot) {
           `Your ID: <code>${uid}</code>\n` +
           `Current Plan: <b>${safeTier}</b>\n\n` +
           `• <b>Plus (1 Month)</b>: 3,000 MMK (250MB, 1440p, 10/day)\n` +
-          `• <b>Pro (3 Months)</b>: 5,000 MMK (500MB, 1080p Crystal, 120 FPS Pro, Unlimited)\n\n` +
+          `• <b>Pro (3 Months)</b>: 5,000 MMK (500MB, 4K, 120 FPS Pro, Unlimited + Software Access)\n\n` +
           `Plan ဝယ်ယူရန် Website မှ Buy ခလုတ်ကို နှိပ်ပါ သို့မဟုတ် ငွေလွှဲ Screenshot ပို့ပေးပါ။`,
           {
             parse_mode: "HTML",
