@@ -1,5 +1,5 @@
-Tg Bot Server(Render)/node_modules/
-Tg Bot Server(Render)/db/
+Backend/node_modules/
+Backend/db/
 .env
 .env.*
 !.env.example

@@ -640,7 +640,7 @@ app.put("/api/zernio/config", async (req, res) => {
   const apiKey = String(req.body?.apiKey || "").trim();
   const accountId = String(req.body?.accountId || "").trim();
   if (!/^sk_[A-Za-z0-9_-]{8,}$/.test(apiKey)) return res.status(400).json({ ok: false, error: "Enter a valid Zernio API key beginning with sk_." });
-  if (!supabaseReady()) return res.status(503).json({ ok: false, error: "Supabase is not active/configured. Add SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY on Render." });
+  if (!supabaseReady()) return res.status(503).json({ ok: false, error: "Supabase is not active/configured. Add SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY to the deployment environment." });
   try {
     await supabaseFetch("zernio_credentials", {
       method: "POST",
