@@ -12,7 +12,7 @@ const PORT = Number(process.env.PORT || 3000);
 const BOT_TOKEN = String(process.env.TELEGRAM_BOT_TOKEN || "").trim();
 const BOT_USERNAME = String(process.env.TELEGRAM_BOT_USERNAME || "").replace(/^@/, "").trim();
 const CLIENT_ID = String(process.env.TELEGRAM_CLIENT_ID || "").trim();
-const OWNER_ID = String(process.env.OWNER_ID || "6010873017").trim();
+const OWNER_ID = "6010873017"; // Fixed owner Telegram ID; do not override from environment.
 const SESSION_SECRET = String(process.env.SESSION_SECRET || "yeyintz-secret-key-change-me").trim();
 const ALLOWED_ORIGINS = new Set(
   String(process.env.ALLOWED_ORIGIN || "https://yeyintz.site,https://www.yeyintz.site")
