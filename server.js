@@ -42,22 +42,22 @@ function loadJson(file, fallback) {
 const DEFAULT_UI_THEME = {
   glassAlpha: 0.52,
   glassBlur: 10,
-  rimGlow: 0.28,
-  rimSpeed: 9,
+  rimGlow: 0.25,
+  rimSpeed: 10,
   rimColor1: "#38bdf8",
   rimColor2: "#818cf8",
-  dotSpacing: 26,
-  dotSize: 1.55,
-  dotIdleAlpha: 0.14,
-  rippleSpeed: 5.6,
-  rippleMaxRadius: 260,
-  rippleGlow: 1.0,
+  dotSpacing: 40,
+  dotSize: 1.1,
+  dotIdleAlpha: 0.08,
+  rippleSpeed: 6.5,
+  rippleMaxRadius: 240,
+  rippleGlow: 0.75,
   autoLightEnabled: true,
-  autoLightSpeed: 5,
+  autoLightSpeed: 3.5,
   dotColorCount: 3,
   dotColors: ["#38bdf8", "#818cf8", "#2dd4bf", "#60a5fa", "#c084fc"],
-  snowCount: 42,
-  snowSpeed: 1.0,
+  snowCount: 18,
+  snowSpeed: 0.9,
   snowColor: "#ffffff"
 };
 
@@ -97,6 +97,7 @@ function sanitizeUiThemeConfig(input) {
   const hexRe = /^#[0-9a-fA-F]{3,8}$/;
   const cleanHex = (val, fallback) => (typeof val === "string" && hexRe.test(val.trim()) ? val.trim() : fallback);
   const clamp = (val, min, max, fallback) => {
+    if (val === null || val === undefined || val === "") return fallback;
     const n = Number(val);
     return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
   };
@@ -105,24 +106,24 @@ function sanitizeUiThemeConfig(input) {
   const dotColors = DEFAULT_UI_THEME.dotColors.map((defHex, idx) => cleanHex(rawColors[idx], defHex));
 
   return {
-    glassAlpha: clamp(src.glassAlpha, 0.1, 0.92, DEFAULT_UI_THEME.glassAlpha),
+    glassAlpha: clamp(src.glassAlpha, 0, 0.95, DEFAULT_UI_THEME.glassAlpha),
     glassBlur: clamp(src.glassBlur, 0, 28, DEFAULT_UI_THEME.glassBlur),
     rimGlow: clamp(src.rimGlow, 0, 1, DEFAULT_UI_THEME.rimGlow),
-    rimSpeed: clamp(src.rimSpeed, 2, 24, DEFAULT_UI_THEME.rimSpeed),
+    rimSpeed: clamp(src.rimSpeed, 0, 40, DEFAULT_UI_THEME.rimSpeed),
     rimColor1: cleanHex(src.rimColor1, DEFAULT_UI_THEME.rimColor1),
     rimColor2: cleanHex(src.rimColor2, DEFAULT_UI_THEME.rimColor2),
-    dotSpacing: clamp(src.dotSpacing, 16, 48, DEFAULT_UI_THEME.dotSpacing),
-    dotSize: clamp(src.dotSize, 0.8, 4.5, DEFAULT_UI_THEME.dotSize),
-    dotIdleAlpha: clamp(src.dotIdleAlpha, 0, 0.6, DEFAULT_UI_THEME.dotIdleAlpha),
-    rippleSpeed: clamp(src.rippleSpeed, 1.2, 14, DEFAULT_UI_THEME.rippleSpeed),
-    rippleMaxRadius: clamp(src.rippleMaxRadius, 80, 480, DEFAULT_UI_THEME.rippleMaxRadius),
-    rippleGlow: clamp(src.rippleGlow, 0.1, 2.5, DEFAULT_UI_THEME.rippleGlow),
+    dotSpacing: clamp(src.dotSpacing, 0, 80, DEFAULT_UI_THEME.dotSpacing),
+    dotSize: clamp(src.dotSize, 0, 4.5, DEFAULT_UI_THEME.dotSize),
+    dotIdleAlpha: clamp(src.dotIdleAlpha, 0, 0.8, DEFAULT_UI_THEME.dotIdleAlpha),
+    rippleSpeed: clamp(src.rippleSpeed, 0, 30, DEFAULT_UI_THEME.rippleSpeed),
+    rippleMaxRadius: clamp(src.rippleMaxRadius, 0, 700, DEFAULT_UI_THEME.rippleMaxRadius),
+    rippleGlow: clamp(src.rippleGlow, 0, 3.0, DEFAULT_UI_THEME.rippleGlow),
     autoLightEnabled: src.autoLightEnabled !== undefined ? Boolean(src.autoLightEnabled) : DEFAULT_UI_THEME.autoLightEnabled,
-    autoLightSpeed: clamp(src.autoLightSpeed, 1, 16, DEFAULT_UI_THEME.autoLightSpeed),
-    dotColorCount: Math.round(clamp(src.dotColorCount, 1, 5, DEFAULT_UI_THEME.dotColorCount)),
+    autoLightSpeed: clamp(src.autoLightSpeed, 0, 30, DEFAULT_UI_THEME.autoLightSpeed),
+    dotColorCount: Math.round(clamp(src.dotColorCount, 0, 5, DEFAULT_UI_THEME.dotColorCount)),
     dotColors,
-    snowCount: Math.round(clamp(src.snowCount, 0, 140, DEFAULT_UI_THEME.snowCount)),
-    snowSpeed: clamp(src.snowSpeed, 0.1, 3.5, DEFAULT_UI_THEME.snowSpeed),
+    snowCount: Math.round(clamp(src.snowCount, 0, 200, DEFAULT_UI_THEME.snowCount)),
+    snowSpeed: clamp(src.snowSpeed, 0, 10.0, DEFAULT_UI_THEME.snowSpeed),
     snowColor: cleanHex(src.snowColor, DEFAULT_UI_THEME.snowColor)
   };
 }
