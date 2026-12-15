@@ -39,7 +39,6 @@ function loadJson(file, fallback) {
   }
 }
 
-// Exact DEFAULT_UI_CONFIG matching v4.0 bg-effects.js & ui-customizer.js
 const DEFAULT_UI_THEME = {
   glassAlpha: 0.52,
   glassBlur: 10,
@@ -108,16 +107,16 @@ function sanitizeUiThemeConfig(input) {
 
   return {
     glassAlpha: clamp(src.glassAlpha, 0.1, 0.92, DEFAULT_UI_THEME.glassAlpha),
-    glassBlur: clamp(src.glassBlur, 0, 24, DEFAULT_UI_THEME.glassBlur),
+    glassBlur: clamp(src.glassBlur, 0, 32, DEFAULT_UI_THEME.glassBlur),
     rimGlow: clamp(src.rimGlow, 0, 1, DEFAULT_UI_THEME.rimGlow),
     rimSpeed: clamp(src.rimSpeed, 2, 20, DEFAULT_UI_THEME.rimSpeed),
     rimColor1: cleanHex(src.rimColor1, DEFAULT_UI_THEME.rimColor1),
     rimColor2: cleanHex(src.rimColor2, DEFAULT_UI_THEME.rimColor2),
-    dotSpacing: clamp(src.dotSpacing, 16, 48, DEFAULT_UI_THEME.dotSpacing),
+    dotSpacing: clamp(src.dotSpacing, 14, 48, DEFAULT_UI_THEME.dotSpacing),
     dotSize: clamp(src.dotSize, 0.8, 4.0, DEFAULT_UI_THEME.dotSize),
     dotIdleAlpha: clamp(src.dotIdleAlpha, 0, 0.6, DEFAULT_UI_THEME.dotIdleAlpha),
     rippleSpeed: clamp(src.rippleSpeed, 1.2, 15.0, DEFAULT_UI_THEME.rippleSpeed),
-    rippleMaxRadius: clamp(src.rippleMaxRadius, 80, 450, DEFAULT_UI_THEME.rippleMaxRadius),
+    rippleMaxRadius: clamp(src.rippleMaxRadius, 80, 500, DEFAULT_UI_THEME.rippleMaxRadius),
     rippleGlow: clamp(src.rippleGlow, 0.1, 2.0, DEFAULT_UI_THEME.rippleGlow),
     autoLightEnabled: src.autoLightEnabled !== undefined ? Boolean(src.autoLightEnabled) : DEFAULT_UI_THEME.autoLightEnabled,
     autoLightSpeed: clamp(src.autoLightSpeed, 1, 15, DEFAULT_UI_THEME.autoLightSpeed),
@@ -451,9 +450,7 @@ async function syncTelegramProfilePhoto(uid, fallbackPhotoUrl = null, force = fa
         rec.tg_photo_file_id = null;
         rec.has_avatar = false;
       }
-    } catch {
-      // Ignore if bot hasn't interacted yet
-    }
+    } catch {}
   }
 
   if (updated && usersDb[id]) {
