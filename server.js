@@ -22,10 +22,11 @@ const KPAY_NAME = String(process.env.KPAY_NAME || "Ye Yint").trim();
 const PRO_USER_IDS = new Set((process.env.PRO_USER_IDS || "").split(",").map((s) => s.trim()).filter(Boolean));
 const PLUS_USER_IDS = new Set((process.env.PLUS_USER_IDS || "").split(",").map((s) => s.trim()).filter(Boolean));
 
-// ── Debounced JSON Storage (Zero Event-Loop Blocking) ──
+// ── Debounced JSON Storage ──
 const DB_DIR = path.join(__dirname, "db");
 const USERS_DB_FILE = path.join(DB_DIR, "users.json");
 const USAGE_DB_FILE = path.join(DB_DIR, "usage.json");
+const UI_THEME_DB_FILE = path.join(DB_DIR, "ui-theme.json");
 
 if (!fs.existsSync(DB_DIR)) fs.mkdirSync(DB_DIR, { recursive: true });
 
@@ -38,8 +39,35 @@ function loadJson(file, fallback) {
   }
 }
 
+const DEFAULT_UI_THEME = {
+  glassAlpha: 0.52,
+  glassBlur: 10,
+  rimGlow: 0.28,
+  rimSpeed: 9,
+  rimColor1: "#38bdf8",
+  rimColor2: "#818cf8",
+  dotSpacing: 26,
+  dotSize: 1.55,
+  dotIdleAlpha: 0.14,
+  rippleSpeed: 5.6,
+  rippleMaxRadius: 260,
+  rippleGlow: 1.0,
+  autoLightEnabled: true,
+  autoLightSpeed: 5,
+  dotColorCount: 3,
+  dotColors: ["#38bdf8", "#818cf8", "#2dd4bf", "#60a5fa", "#c084fc"],
+  snowCount: 42,
+  snowSpeed: 1.0,
+  snowColor: "#ffffff"
+};
+
 let usersDb = loadJson(USERS_DB_FILE, {});
 let usageDb = loadJson(USAGE_DB_FILE, {});
+let uiThemeDb = loadJson(UI_THEME_DB_FILE, {
+  version: 1,
+  updatedAt: new Date().toISOString(),
+  config: { ...DEFAULT_UI_THEME }
+});
 
 let usersWriteTimer = null;
 let usageWriteTimer = null;
@@ -58,6 +86,45 @@ function scheduleSaveUsage() {
     usageWriteTimer = null;
     fs.promises.writeFile(USAGE_DB_FILE, JSON.stringify(usageDb, null, 2), "utf8").catch(() => {});
   }, 800);
+}
+
+async function saveUiThemeImmediate() {
+  await fs.promises.writeFile(UI_THEME_DB_FILE, JSON.stringify(uiThemeDb, null, 2), "utf8");
+}
+
+function sanitizeUiThemeConfig(input) {
+  const src = input && typeof input === "object" ? input : {};
+  const hexRe = /^#[0-9a-fA-F]{3,8}$/;
+  const cleanHex = (val, fallback) => (typeof val === "string" && hexRe.test(val.trim()) ? val.trim() : fallback);
+  const clamp = (val, min, max, fallback) => {
+    const n = Number(val);
+    return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
+  };
+
+  const rawColors = Array.isArray(src.dotColors) ? src.dotColors : DEFAULT_UI_THEME.dotColors;
+  const dotColors = DEFAULT_UI_THEME.dotColors.map((defHex, idx) => cleanHex(rawColors[idx], defHex));
+
+  return {
+    glassAlpha: clamp(src.glassAlpha, 0.1, 0.92, DEFAULT_UI_THEME.glassAlpha),
+    glassBlur: clamp(src.glassBlur, 0, 28, DEFAULT_UI_THEME.glassBlur),
+    rimGlow: clamp(src.rimGlow, 0, 1, DEFAULT_UI_THEME.rimGlow),
+    rimSpeed: clamp(src.rimSpeed, 2, 24, DEFAULT_UI_THEME.rimSpeed),
+    rimColor1: cleanHex(src.rimColor1, DEFAULT_UI_THEME.rimColor1),
+    rimColor2: cleanHex(src.rimColor2, DEFAULT_UI_THEME.rimColor2),
+    dotSpacing: clamp(src.dotSpacing, 16, 48, DEFAULT_UI_THEME.dotSpacing),
+    dotSize: clamp(src.dotSize, 0.8, 4.5, DEFAULT_UI_THEME.dotSize),
+    dotIdleAlpha: clamp(src.dotIdleAlpha, 0, 0.6, DEFAULT_UI_THEME.dotIdleAlpha),
+    rippleSpeed: clamp(src.rippleSpeed, 1.2, 14, DEFAULT_UI_THEME.rippleSpeed),
+    rippleMaxRadius: clamp(src.rippleMaxRadius, 80, 480, DEFAULT_UI_THEME.rippleMaxRadius),
+    rippleGlow: clamp(src.rippleGlow, 0.1, 2.5, DEFAULT_UI_THEME.rippleGlow),
+    autoLightEnabled: src.autoLightEnabled !== undefined ? Boolean(src.autoLightEnabled) : DEFAULT_UI_THEME.autoLightEnabled,
+    autoLightSpeed: clamp(src.autoLightSpeed, 1, 16, DEFAULT_UI_THEME.autoLightSpeed),
+    dotColorCount: Math.round(clamp(src.dotColorCount, 1, 5, DEFAULT_UI_THEME.dotColorCount)),
+    dotColors,
+    snowCount: Math.round(clamp(src.snowCount, 0, 140, DEFAULT_UI_THEME.snowCount)),
+    snowSpeed: clamp(src.snowSpeed, 0.1, 3.5, DEFAULT_UI_THEME.snowSpeed),
+    snowColor: cleanHex(src.snowColor, DEFAULT_UI_THEME.snowColor)
+  };
 }
 
 function escapeHtml(str) {
@@ -283,7 +350,6 @@ function buildAvatarUrl(req, rec) {
   return null;
 }
 
-// ── Signed Session Token Helpers ──
 function signSession(payload) {
   const data = Buffer.from(JSON.stringify(payload)).toString("base64url");
   const sig = crypto.createHmac("sha256", SESSION_SECRET).update(data).digest("base64url");
@@ -329,7 +395,7 @@ app.use((req, res, next) => {
   }
   res.setHeader("Access-Control-Allow-Credentials", "true");
   res.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization,Cache-Control");
   if (req.method === "OPTIONS") return res.sendStatus(204);
   next();
 });
@@ -349,7 +415,6 @@ if (BOT_TOKEN) {
   bot = new TelegramBot(BOT_TOKEN, { polling: true });
 }
 
-// 15-minute TTL cache so /api/me and chat commands don't block on Telegram API every time
 const AVATAR_SYNC_TTL = 15 * 60 * 1000;
 
 async function syncTelegramProfilePhoto(uid, fallbackPhotoUrl = null, force = false) {
@@ -385,7 +450,7 @@ async function syncTelegramProfilePhoto(uid, fallbackPhotoUrl = null, force = fa
         rec.has_avatar = false;
       }
     } catch {
-      // Keep existing avatar state if user hasn't started bot yet
+      // Ignore if bot hasn't interacted yet
     }
   }
 
@@ -438,7 +503,50 @@ function extractTgUserFromClaims(claims) {
   };
 }
 
-// ── API Endpoints ──
+// ── Global UI Theme Endpoints (No-Cache for Instant Sync) ──
+app.get("/api/ui-theme", (_req, res) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+  res.setHeader("Pragma", "no-cache");
+  res.setHeader("Expires", "0");
+  res.json({
+    ok: true,
+    version: uiThemeDb.version || 1,
+    updatedAt: uiThemeDb.updatedAt || null,
+    config: { ...DEFAULT_UI_THEME, ...(uiThemeDb.config || {}) }
+  });
+});
+
+app.post("/api/ui-theme", async (req, res) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+  if (!req.userId || String(req.userId) !== OWNER_ID) {
+    return res.status(403).json({ ok: false, error: "Only the site owner can publish global UI settings." });
+  }
+
+  try {
+    const rawConfig = req.body && req.body.config ? req.body.config : req.body;
+    const cleanConfig = sanitizeUiThemeConfig(rawConfig);
+    const nextVersion = Date.now();
+
+    uiThemeDb = {
+      version: nextVersion,
+      updatedAt: new Date(nextVersion).toISOString(),
+      config: cleanConfig
+    };
+
+    await saveUiThemeImmediate();
+
+    return res.json({
+      ok: true,
+      version: uiThemeDb.version,
+      updatedAt: uiThemeDb.updatedAt,
+      config: uiThemeDb.config
+    });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message || "Failed to save global UI theme." });
+  }
+});
+
+// ── Core Endpoints ──
 app.get("/", (_req, res) => {
   res.send("YeYintZ Auth + VIP Bot Backend Running.");
 });
@@ -484,12 +592,14 @@ app.get("/api/avatar/:uid", async (req, res) => {
 });
 
 app.get("/api/me", async (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
   const stats = getGlobalStats();
   if (!req.userId) {
     return res.json({
       user: null,
       logged_in: false,
       botUsername: BOT_USERNAME,
+      uiThemeVersion: uiThemeDb.version || 1,
       usage: { used: 0, limit: TIER_CONFIG.free.dailyLimit, remaining: TIER_CONFIG.free.dailyLimit },
       ...stats
     });
@@ -503,6 +613,7 @@ app.get("/api/me", async (req, res) => {
   res.json({
     logged_in: true,
     botUsername: BOT_USERNAME,
+    uiThemeVersion: uiThemeDb.version || 1,
     user: {
       id: rec.id,
       is_owner: String(rec.id) === OWNER_ID,
@@ -603,6 +714,7 @@ app.post("/api/auth/telegram", async (req, res) => {
       ok: true,
       token: sessionToken,
       botUsername: BOT_USERNAME,
+      uiThemeVersion: uiThemeDb.version || 1,
       user: {
         id: synced.id,
         is_owner: String(synced.id) === OWNER_ID,
@@ -641,7 +753,7 @@ app.post("/api/logout", (_req, res) => {
   res.json({ ok: true });
 });
 
-// ── Telegram VIP Payment & Admin Bot (Parallel Auto-Delete Chat History) ──
+// ── Telegram VIP Payment & Admin Bot ──
 if (bot) {
   const pendingPlan = {};
   const chatHistory = new Map();
