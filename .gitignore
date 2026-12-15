@@ -1,0 +1,6 @@
+Tg Bot Server(Render)/node_modules/
+Tg Bot Server(Render)/db/
+.env
+.env.*
+!.env.example
+.DS_Store
