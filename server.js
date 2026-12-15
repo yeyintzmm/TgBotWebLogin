@@ -22,10 +22,11 @@ const KPAY_NAME = String(process.env.KPAY_NAME || "Ye Yint").trim();
 const PRO_USER_IDS = new Set((process.env.PRO_USER_IDS || "").split(",").map((s) => s.trim()).filter(Boolean));
 const PLUS_USER_IDS = new Set((process.env.PLUS_USER_IDS || "").split(",").map((s) => s.trim()).filter(Boolean));
 
-// ── Simple JSON Storage ──
+// ── Debounced JSON Storage ──
 const DB_DIR = path.join(__dirname, "db");
 const USERS_DB_FILE = path.join(DB_DIR, "users.json");
 const USAGE_DB_FILE = path.join(DB_DIR, "usage.json");
+const UI_THEME_DB_FILE = path.join(DB_DIR, "ui-theme.json");
 
 if (!fs.existsSync(DB_DIR)) fs.mkdirSync(DB_DIR, { recursive: true });
 
@@ -38,16 +39,93 @@ function loadJson(file, fallback) {
   }
 }
 
-function saveJson(file, data) {
-  try {
-    fs.writeFileSync(file, JSON.stringify(data, null, 2), "utf8");
-  } catch (err) {
-    console.error("Failed to save JSON:", file, err.message);
-  }
-}
+const DEFAULT_UI_THEME = {
+  glassAlpha: 0.52,
+  glassBlur: 10,
+  rimGlow: 0.28,
+  rimSpeed: 9,
+  rimColor1: "#38bdf8",
+  rimColor2: "#818cf8",
+  dotSpacing: 26,
+  dotSize: 1.55,
+  dotIdleAlpha: 0.14,
+  rippleSpeed: 5.6,
+  rippleMaxRadius: 260,
+  rippleGlow: 1.0,
+  autoLightEnabled: true,
+  autoLightSpeed: 5,
+  dotColorCount: 3,
+  dotColors: ["#38bdf8", "#818cf8", "#2dd4bf", "#60a5fa", "#c084fc"],
+  snowCount: 42,
+  snowSpeed: 1.0,
+  snowColor: "#ffffff"
+};
 
 let usersDb = loadJson(USERS_DB_FILE, {});
 let usageDb = loadJson(USAGE_DB_FILE, {});
+let uiThemeDb = loadJson(UI_THEME_DB_FILE, {
+  version: 1,
+  updatedAt: new Date().toISOString(),
+  config: { ...DEFAULT_UI_THEME }
+});
+
+let usersWriteTimer = null;
+let usageWriteTimer = null;
+
+function scheduleSaveUsers() {
+  if (usersWriteTimer) return;
+  usersWriteTimer = setTimeout(() => {
+    usersWriteTimer = null;
+    fs.promises.writeFile(USERS_DB_FILE, JSON.stringify(usersDb, null, 2), "utf8").catch(() => {});
+  }, 800);
+}
+
+function scheduleSaveUsage() {
+  if (usageWriteTimer) return;
+  usageWriteTimer = setTimeout(() => {
+    usageWriteTimer = null;
+    fs.promises.writeFile(USAGE_DB_FILE, JSON.stringify(usageDb, null, 2), "utf8").catch(() => {});
+  }, 800);
+}
+
+async function saveUiThemeImmediate() {
+  await fs.promises.writeFile(UI_THEME_DB_FILE, JSON.stringify(uiThemeDb, null, 2), "utf8");
+}
+
+function sanitizeUiThemeConfig(input) {
+  const src = input && typeof input === "object" ? input : {};
+  const hexRe = /^#[0-9a-fA-F]{3,8}$/;
+  const cleanHex = (val, fallback) => (typeof val === "string" && hexRe.test(val.trim()) ? val.trim() : fallback);
+  const clamp = (val, min, max, fallback) => {
+    const n = Number(val);
+    return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
+  };
+
+  const rawColors = Array.isArray(src.dotColors) ? src.dotColors : DEFAULT_UI_THEME.dotColors;
+  const dotColors = DEFAULT_UI_THEME.dotColors.map((defHex, idx) => cleanHex(rawColors[idx], defHex));
+
+  return {
+    glassAlpha: clamp(src.glassAlpha, 0.1, 0.92, DEFAULT_UI_THEME.glassAlpha),
+    glassBlur: clamp(src.glassBlur, 0, 28, DEFAULT_UI_THEME.glassBlur),
+    rimGlow: clamp(src.rimGlow, 0, 1, DEFAULT_UI_THEME.rimGlow),
+    rimSpeed: clamp(src.rimSpeed, 2, 24, DEFAULT_UI_THEME.rimSpeed),
+    rimColor1: cleanHex(src.rimColor1, DEFAULT_UI_THEME.rimColor1),
+    rimColor2: cleanHex(src.rimColor2, DEFAULT_UI_THEME.rimColor2),
+    dotSpacing: clamp(src.dotSpacing, 16, 48, DEFAULT_UI_THEME.dotSpacing),
+    dotSize: clamp(src.dotSize, 0.8, 4.5, DEFAULT_UI_THEME.dotSize),
+    dotIdleAlpha: clamp(src.dotIdleAlpha, 0, 0.6, DEFAULT_UI_THEME.dotIdleAlpha),
+    rippleSpeed: clamp(src.rippleSpeed, 1.2, 14, DEFAULT_UI_THEME.rippleSpeed),
+    rippleMaxRadius: clamp(src.rippleMaxRadius, 80, 480, DEFAULT_UI_THEME.rippleMaxRadius),
+    rippleGlow: clamp(src.rippleGlow, 0.1, 2.5, DEFAULT_UI_THEME.rippleGlow),
+    autoLightEnabled: src.autoLightEnabled !== undefined ? Boolean(src.autoLightEnabled) : DEFAULT_UI_THEME.autoLightEnabled,
+    autoLightSpeed: clamp(src.autoLightSpeed, 1, 16, DEFAULT_UI_THEME.autoLightSpeed),
+    dotColorCount: Math.round(clamp(src.dotColorCount, 1, 5, DEFAULT_UI_THEME.dotColorCount)),
+    dotColors,
+    snowCount: Math.round(clamp(src.snowCount, 0, 140, DEFAULT_UI_THEME.snowCount)),
+    snowSpeed: clamp(src.snowSpeed, 0.1, 3.5, DEFAULT_UI_THEME.snowSpeed),
+    snowColor: cleanHex(src.snowColor, DEFAULT_UI_THEME.snowColor)
+  };
+}
 
 function escapeHtml(str) {
   return String(str || "")
@@ -69,8 +147,7 @@ const TIER_CONFIG = {
 const TIER_RANK = { free: 0, plus: 1, pro: 2 };
 
 function isLongOidcSub(id) {
-  const s = String(id || "").trim();
-  return /^\d{14,}$/.test(s);
+  return /^\d{14,}$/.test(String(id || "").trim());
 }
 
 function mergeAccountRecords(primaryId, duplicateId) {
@@ -116,12 +193,10 @@ function mergeAccountRecords(primaryId, duplicateId) {
   }
 
   delete usersDb[dId];
-  saveJson(USERS_DB_FILE, usersDb);
-  saveJson(USAGE_DB_FILE, usageDb);
-  console.log(`Merged duplicate OIDC account ${dId} into canonical TG ID ${pId}`);
+  scheduleSaveUsers();
+  scheduleSaveUsage();
 }
 
-// Auto-merge any existing long OIDC IDs with matching real TG IDs on boot
 function migrateDuplicateAccounts() {
   const allIds = Object.keys(usersDb);
   const longIds = allIds.filter(isLongOidcSub);
@@ -150,14 +225,12 @@ function resolveCanonicalUserId(rawId, hintUsername = "") {
   const id = String(rawId || "").trim();
   if (!id) return null;
 
-  // 1. Check if this rawId is already linked as an oidc_sub on a real TG account
   for (const [uid, rec] of Object.entries(usersDb)) {
     if (!isLongOidcSub(uid) && rec && rec.oidc_sub === id) {
       return uid;
     }
   }
 
-  // 2. If rawId is a long OIDC sub, match by username against existing real TG IDs
   const cleanUser = String(hintUsername || usersDb[id]?.username || "").toLowerCase().replace(/^@/, "");
   if (isLongOidcSub(id) && cleanUser) {
     for (const [uid, rec] of Object.entries(usersDb)) {
@@ -171,7 +244,6 @@ function resolveCanonicalUserId(rawId, hintUsername = "") {
     }
   }
 
-  // 3. If rawId is a real TG ID, absorb any lingering long OIDC sub with same username
   if (!isLongOidcSub(id) && cleanUser) {
     for (const [uid, rec] of Object.entries(usersDb)) {
       if (isLongOidcSub(uid) && rec) {
@@ -201,7 +273,7 @@ function resolveUserRecord(uid) {
       rec.tier = "free";
       rec.expire = null;
       usersDb[id] = rec;
-      saveJson(USERS_DB_FILE, usersDb);
+      scheduleSaveUsers();
     }
   }
   return rec;
@@ -218,15 +290,15 @@ function deleteUserData(uid) {
     delete usersDb[oidcSub];
     delete usageDb[oidcSub];
   }
-  saveJson(USERS_DB_FILE, usersDb);
-  saveJson(USAGE_DB_FILE, usageDb);
+  scheduleSaveUsers();
+  scheduleSaveUsage();
   return existed;
 }
 
 function resetUserUsage(uid) {
   const id = resolveCanonicalUserId(uid) || String(uid);
   delete usageDb[id];
-  saveJson(USAGE_DB_FILE, usageDb);
+  scheduleSaveUsage();
 }
 
 function getUserUsage(uid) {
@@ -278,7 +350,6 @@ function buildAvatarUrl(req, rec) {
   return null;
 }
 
-// ── Signed Session Token Helpers ──
 function signSession(payload) {
   const data = Buffer.from(JSON.stringify(payload)).toString("base64url");
   const sig = crypto.createHmac("sha256", SESSION_SECRET).update(data).digest("base64url");
@@ -311,7 +382,6 @@ function parseCookies(cookieHeader) {
   return list;
 }
 
-// ── Express Middleware ──
 app.set("trust proxy", 1);
 app.use(express.json());
 
@@ -325,7 +395,7 @@ app.use((req, res, next) => {
   }
   res.setHeader("Access-Control-Allow-Credentials", "true");
   res.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization,Cache-Control");
   if (req.method === "OPTIONS") return res.sendStatus(204);
   next();
 });
@@ -340,13 +410,14 @@ app.use((req, _res, next) => {
   next();
 });
 
-// ── Telegram Bot Instance (Initialized early so Auth & Avatar endpoints can use it) ──
 let bot = null;
 if (BOT_TOKEN) {
   bot = new TelegramBot(BOT_TOKEN, { polling: true });
 }
 
-async function syncTelegramProfilePhoto(uid, fallbackPhotoUrl = null) {
+const AVATAR_SYNC_TTL = 15 * 60 * 1000;
+
+async function syncTelegramProfilePhoto(uid, fallbackPhotoUrl = null, force = false) {
   const id = resolveCanonicalUserId(uid) || String(uid);
   const rec = resolveUserRecord(id);
   let updated = false;
@@ -358,37 +429,38 @@ async function syncTelegramProfilePhoto(uid, fallbackPhotoUrl = null) {
     updated = true;
   }
 
-  // Fetch official TG profile photo via Bot API for numeric Telegram User IDs
-  if (bot && !isLongOidcSub(id)) {
+  const now = Date.now();
+  const isFresh = !force && rec.avatar_checked_at && (now - rec.avatar_checked_at < AVATAR_SYNC_TTL);
+
+  if (bot && !isLongOidcSub(id) && !isFresh) {
+    rec.avatar_checked_at = now;
+    updated = true;
     try {
       const photos = await bot.getUserProfilePhotos(Number(id), { limit: 1 });
       if (photos && photos.total_count > 0 && photos.photos[0] && photos.photos[0].length > 0) {
         const sizes = photos.photos[0];
-        const bestPhoto = sizes[Math.min(sizes.length - 1, 1)]; // ~320px crisp avatar
+        const bestPhoto = sizes[Math.min(sizes.length - 1, 1)];
         if (rec.tg_photo_file_id !== bestPhoto.file_id) {
           rec.tg_photo_file_id = bestPhoto.file_id;
-          rec.avatar_ver = Date.now();
+          rec.avatar_ver = now;
         }
         rec.has_avatar = true;
-        updated = true;
       } else if (!rec.photo_url) {
         rec.tg_photo_file_id = null;
         rec.has_avatar = false;
-        updated = true;
       }
     } catch {
-      // User may not have started the bot yet; keep fallbackPhotoUrl if present
+      // Ignore if bot hasn't interacted yet
     }
   }
 
-  if (updated || usersDb[id]) {
+  if (updated && usersDb[id]) {
     usersDb[id] = rec;
-    saveJson(USERS_DB_FILE, usersDb);
+    scheduleSaveUsers();
   }
   return rec;
 }
 
-// ── Telegram OIDC / Login Verification ──
 function verifyLegacyTelegramHash(data) {
   if (!BOT_TOKEN || !data || !data.hash) return false;
   const { hash, ...rest } = data;
@@ -414,7 +486,6 @@ function decodeJwtPayload(jwt) {
 
 function extractTgUserFromClaims(claims) {
   if (!claims) return null;
-  // Prefer true numeric Telegram User ID (`id` / `telegram_id`) over pairwise `sub`
   const realNumericId = claims.id || claims.telegram_id || claims.user_id || null;
   const subId = claims.sub ? String(claims.sub) : null;
   const rawId = realNumericId ? String(realNumericId) : subId;
@@ -432,7 +503,50 @@ function extractTgUserFromClaims(claims) {
   };
 }
 
-// ── API Endpoints ──
+// ── Global UI Theme Endpoints (No-Cache for Instant Sync) ──
+app.get("/api/ui-theme", (_req, res) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+  res.setHeader("Pragma", "no-cache");
+  res.setHeader("Expires", "0");
+  res.json({
+    ok: true,
+    version: uiThemeDb.version || 1,
+    updatedAt: uiThemeDb.updatedAt || null,
+    config: { ...DEFAULT_UI_THEME, ...(uiThemeDb.config || {}) }
+  });
+});
+
+app.post("/api/ui-theme", async (req, res) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+  if (!req.userId || String(req.userId) !== OWNER_ID) {
+    return res.status(403).json({ ok: false, error: "Only the site owner can publish global UI settings." });
+  }
+
+  try {
+    const rawConfig = req.body && req.body.config ? req.body.config : req.body;
+    const cleanConfig = sanitizeUiThemeConfig(rawConfig);
+    const nextVersion = Date.now();
+
+    uiThemeDb = {
+      version: nextVersion,
+      updatedAt: new Date(nextVersion).toISOString(),
+      config: cleanConfig
+    };
+
+    await saveUiThemeImmediate();
+
+    return res.json({
+      ok: true,
+      version: uiThemeDb.version,
+      updatedAt: uiThemeDb.updatedAt,
+      config: uiThemeDb.config
+    });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message || "Failed to save global UI theme." });
+  }
+});
+
+// ── Core Endpoints ──
 app.get("/", (_req, res) => {
   res.send("YeYintZ Auth + VIP Bot Backend Running.");
 });
@@ -445,7 +559,6 @@ app.get("/api/telegram-config", (_req, res) => {
   });
 });
 
-// Secure Telegram Avatar Proxy (Never exposes BOT_TOKEN to frontend; 404 triggers default web logo)
 app.get("/api/avatar/:uid", async (req, res) => {
   try {
     const id = resolveCanonicalUserId(req.params.uid) || String(req.params.uid || "");
@@ -479,12 +592,14 @@ app.get("/api/avatar/:uid", async (req, res) => {
 });
 
 app.get("/api/me", async (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
   const stats = getGlobalStats();
   if (!req.userId) {
     return res.json({
       user: null,
       logged_in: false,
       botUsername: BOT_USERNAME,
+      uiThemeVersion: uiThemeDb.version || 1,
       usage: { used: 0, limit: TIER_CONFIG.free.dailyLimit, remaining: TIER_CONFIG.free.dailyLimit },
       ...stats
     });
@@ -498,6 +613,7 @@ app.get("/api/me", async (req, res) => {
   res.json({
     logged_in: true,
     botUsername: BOT_USERNAME,
+    uiThemeVersion: uiThemeDb.version || 1,
     user: {
       id: rec.id,
       is_owner: String(rec.id) === OWNER_ID,
@@ -579,9 +695,9 @@ app.post("/api/auth/telegram", async (req, res) => {
       photo_url: tgUser.photo_url || existing.photo_url || null
     };
     usersDb[tgUser.id] = updated;
-    saveJson(USERS_DB_FILE, usersDb);
+    scheduleSaveUsers();
 
-    const synced = await syncTelegramProfilePhoto(tgUser.id, tgUser.photo_url);
+    const synced = await syncTelegramProfilePhoto(tgUser.id, tgUser.photo_url, true);
     const sessionToken = signSession({ id: synced.id, ts: Date.now() });
 
     res.setHeader(
@@ -598,6 +714,7 @@ app.post("/api/auth/telegram", async (req, res) => {
       ok: true,
       token: sessionToken,
       botUsername: BOT_USERNAME,
+      uiThemeVersion: uiThemeDb.version || 1,
       user: {
         id: synced.id,
         is_owner: String(synced.id) === OWNER_ID,
@@ -626,7 +743,7 @@ app.post("/api/record-usage", (req, res) => {
   const totalCount = Number(prev.total || 0) + 1;
 
   usageDb[id] = { date, count: todayCount, total: totalCount };
-  saveJson(USAGE_DB_FILE, usageDb);
+  scheduleSaveUsage();
 
   res.json({ ok: true, usage: getUserUsage(id), ...getGlobalStats() });
 });
@@ -636,7 +753,7 @@ app.post("/api/logout", (_req, res) => {
   res.json({ ok: true });
 });
 
-// ── Telegram VIP Payment & Admin Bot (Clean Auto-Delete Chat History) ──
+// ── Telegram VIP Payment & Admin Bot ──
 if (bot) {
   const pendingPlan = {};
   const chatHistory = new Map();
@@ -655,10 +772,9 @@ if (bot) {
   async function purgeChatHistory(chatId) {
     const key = String(chatId);
     const ids = chatHistory.get(key) || [];
+    if (!ids.length) return;
     chatHistory.set(key, []);
-    for (const msgId of ids) {
-      await bot.deleteMessage(chatId, msgId).catch(() => {});
-    }
+    await Promise.allSettled(ids.map((msgId) => bot.deleteMessage(chatId, msgId)));
   }
 
   function trackMessageId(chatId, msgId) {
@@ -681,7 +797,7 @@ if (bot) {
     rec.tier = tierKey;
     rec.expire = days ? new Date(Date.now() + days * 86400000).toISOString() : null;
     usersDb[id] = rec;
-    saveJson(USERS_DB_FILE, usersDb);
+    scheduleSaveUsers();
     return rec;
   }
 
@@ -721,7 +837,6 @@ if (bot) {
     });
   }
 
-  // Unified message router: ALWAYS deletes previous bot/command messages first
   bot.on("message", (msg) => {
     if (!msg || !msg.chat || !msg.from) return;
     const chatId = msg.chat.id;
@@ -729,15 +844,12 @@ if (bot) {
     const text = String(msg.text || "").trim();
 
     enqueueChatTask(chatId, async () => {
-      // 1. Delete all previous messages in this chat
       await purgeChatHistory(chatId);
 
-      // 2. Track user's incoming message (except payment photo receipts) so next message clears it too
       if (!msg.photo) {
         trackMessageId(chatId, msg.message_id);
       }
 
-      // 3. Sync user record & Telegram profile photo under canonical TG ID
       const existing = resolveUserRecord(uid);
       usersDb[uid] = {
         ...existing,
@@ -745,10 +857,9 @@ if (bot) {
         username: msg.from.username || existing.username || "",
         display_name: [msg.from.first_name, msg.from.last_name].filter(Boolean).join(" ").trim() || "User"
       };
-      saveJson(USERS_DB_FILE, usersDb);
-      await syncTelegramProfilePhoto(uid);
+      scheduleSaveUsers();
+      syncTelegramProfilePhoto(uid).catch(() => {});
 
-      // 4. Route Commands & Messages
       if (msg.photo && msg.photo.length > 0) {
         const plan = pendingPlan[uid] || "pro";
         const uname = msg.from.username ? `@${escapeHtml(msg.from.username)}` : escapeHtml(msg.from.first_name || "User");
@@ -845,7 +956,6 @@ if (bot) {
         return;
       }
 
-      // Default response for any other text message (after deleting old messages)
       const u = resolveUserRecord(uid);
       await sendCleanMessage(
         chatId,
@@ -858,7 +968,6 @@ if (bot) {
     });
   });
 
-  // Inline Button Callbacks
   bot.on("callback_query", (query) => {
     const data = query.data || "";
     const fromId = resolveCanonicalUserId(String(query.from.id), query.from.username || "");
