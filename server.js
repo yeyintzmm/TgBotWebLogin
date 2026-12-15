@@ -11,6 +11,7 @@ const PORT = Number(process.env.PORT || 3000);
 
 const BOT_TOKEN = String(process.env.TELEGRAM_BOT_TOKEN || "").trim();
 const BOT_USERNAME = String(process.env.TELEGRAM_BOT_USERNAME || "").replace(/^@/, "").trim();
+const REQUIRED_CHANNEL = "@twentyfivemm";
 const CLIENT_ID = String(process.env.TELEGRAM_CLIENT_ID || "").trim();
 const OWNER_ID = "6010873017"; // Fixed owner Telegram ID; do not override from environment.
 const SESSION_SECRET = String(process.env.SESSION_SECRET || "yeyintz-secret-key-change-me").trim();
@@ -418,6 +419,38 @@ if (BOT_TOKEN) {
   bot = new TelegramBot(BOT_TOKEN, { polling: true });
 }
 
+const channelMembershipCache = new Map();
+const CHANNEL_CACHE_TTL_MS = 2 * 60 * 1000;
+
+async function checkRequiredChannelMember(userId) {
+  const id = String(userId || "").trim();
+  if (!/^\d+$/.test(id) || !Number.isSafeInteger(Number(id))) {
+    return { verified: false, member: false, reason: "invalid_telegram_id" };
+  }
+  if (!bot) return { verified: false, member: false, reason: "bot_not_configured" };
+
+  const cached = channelMembershipCache.get(id);
+  if (cached && Date.now() - cached.checkedAt < CHANNEL_CACHE_TTL_MS) return cached.result;
+
+  try {
+    const record = await bot.getChatMember(REQUIRED_CHANNEL, Number(id));
+    const status = String(record && record.status || "").toLowerCase();
+    const member = status === "creator" || status === "administrator" || status === "member" || (status === "restricted" && record.is_member === true);
+    const result = { verified: true, member, status };
+    channelMembershipCache.set(id, { checkedAt: Date.now(), result });
+    return result;
+  } catch (error) {
+    const result = { verified: false, member: false, reason: "channel_check_failed" };
+    channelMembershipCache.set(id, { checkedAt: Date.now(), result });
+    console.error(`Channel membership check failed for ${id}:`, error.message || error);
+    return result;
+  }
+}
+
+function clearSessionCookie(res) {
+  res.setHeader("Set-Cookie", "y2z_session=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None");
+}
+
 const AVATAR_SYNC_TTL = 15 * 60 * 1000;
 
 async function syncTelegramProfilePhoto(uid, fallbackPhotoUrl = null, force = false) {
@@ -608,6 +641,15 @@ app.get("/api/me", async (req, res) => {
     });
   }
 
+  const membership = await checkRequiredChannelMember(req.userId);
+  if (!membership.verified) {
+    return res.status(503).json({ logged_in: false, channel_required: true, error: "Channel membership verification is unavailable. Please try again later." });
+  }
+  if (!membership.member) {
+    clearSessionCookie(res);
+    return res.status(403).json({ logged_in: false, channel_required: true, error: `Join ${REQUIRED_CHANNEL} before signing in.` });
+  }
+
   const rec = await syncTelegramProfilePhoto(req.userId);
   const cfg = TIER_CONFIG[rec.tier] || TIER_CONFIG.free;
   const usage = getUserUsage(req.userId);
@@ -688,6 +730,14 @@ app.post("/api/auth/telegram", async (req, res) => {
       return res.status(400).json({ ok: false, error: "Unsupported Telegram auth payload." });
     }
 
+    const membership = await checkRequiredChannelMember(tgUser.id);
+    if (!membership.verified) {
+      return res.status(503).json({ ok: false, channel_required: true, error: "Channel membership verification is unavailable. Make sure the Telegram bot is an admin of @twentyfivemm, then try again." });
+    }
+    if (!membership.member) {
+      return res.status(403).json({ ok: false, channel_required: true, error: "Please join https://t.me/twentyfivemm before signing in." });
+    }
+
     const existing = resolveUserRecord(tgUser.id);
     const updated = {
       ...existing,
@@ -752,7 +802,7 @@ app.post("/api/record-usage", (req, res) => {
 });
 
 app.post("/api/logout", (_req, res) => {
-  res.setHeader("Set-Cookie", "y2z_session=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None");
+  clearSessionCookie(res);
   res.json({ ok: true });
 });
 
