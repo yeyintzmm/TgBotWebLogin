@@ -66,8 +66,128 @@ const TIER_CONFIG = {
   pro:  { tier: "pro",  tierLabel: "Pro",  tierMB: 500, tierRes: "4K",    tierFPS: 120, dailyLimit: null }
 };
 
+const TIER_RANK = { free: 0, plus: 1, pro: 2 };
+
+function isLongOidcSub(id) {
+  const s = String(id || "").trim();
+  return /^\d{14,}$/.test(s);
+}
+
+function mergeAccountRecords(primaryId, duplicateId) {
+  const pId = String(primaryId);
+  const dId = String(duplicateId);
+  if (!pId || !dId || pId === dId) return;
+
+  const pRec = usersDb[pId] || { id: pId, username: "", display_name: "User", tier: "free", expire: null };
+  const dRec = usersDb[dId];
+  if (!dRec) return;
+
+  const pRank = TIER_RANK[pRec.tier] || 0;
+  const dRank = TIER_RANK[dRec.tier] || 0;
+  const bestTier = dRank > pRank ? dRec.tier : pRec.tier;
+  const bestExpire = dRank > pRank ? dRec.expire : (pRec.expire || dRec.expire);
+
+  usersDb[pId] = {
+    ...dRec,
+    ...pRec,
+    id: pId,
+    oidc_sub: isLongOidcSub(dId) ? dId : (pRec.oidc_sub || dRec.oidc_sub || null),
+    username: pRec.username || dRec.username || "",
+    display_name: (pRec.display_name && pRec.display_name !== "User") ? pRec.display_name : (dRec.display_name || "User"),
+    photo_url: pRec.photo_url || dRec.photo_url || null,
+    tg_photo_file_id: pRec.tg_photo_file_id || dRec.tg_photo_file_id || null,
+    has_avatar: Boolean(pRec.has_avatar || dRec.has_avatar || pRec.photo_url || dRec.photo_url || pRec.tg_photo_file_id || dRec.tg_photo_file_id),
+    tier: bestTier,
+    expire: bestExpire
+  };
+
+  const date = todayUTC();
+  const pUse = usageDb[pId] || { date, count: 0, total: 0 };
+  const dUse = usageDb[dId];
+  if (dUse) {
+    const pToday = pUse.date === date ? Number(pUse.count || 0) : 0;
+    const dToday = dUse.date === date ? Number(dUse.count || 0) : 0;
+    usageDb[pId] = {
+      date,
+      count: pToday + dToday,
+      total: Number(pUse.total || pUse.count || 0) + Number(dUse.total || dUse.count || 0)
+    };
+    delete usageDb[dId];
+  }
+
+  delete usersDb[dId];
+  saveJson(USERS_DB_FILE, usersDb);
+  saveJson(USAGE_DB_FILE, usageDb);
+  console.log(`Merged duplicate OIDC account ${dId} into canonical TG ID ${pId}`);
+}
+
+// Auto-merge any existing long OIDC IDs with matching real TG IDs on boot
+function migrateDuplicateAccounts() {
+  const allIds = Object.keys(usersDb);
+  const longIds = allIds.filter(isLongOidcSub);
+  const realIds = allIds.filter((id) => !isLongOidcSub(id));
+
+  for (const lid of longIds) {
+    const lRec = usersDb[lid];
+    if (!lRec) continue;
+    const lUser = String(lRec.username || "").toLowerCase().replace(/^@/, "");
+    let matchedRealId = realIds.find((rid) => usersDb[rid] && usersDb[rid].oidc_sub === lid);
+    if (!matchedRealId && lUser) {
+      matchedRealId = realIds.find((rid) => {
+        const rUser = String(usersDb[rid]?.username || "").toLowerCase().replace(/^@/, "");
+        return rUser && rUser === lUser;
+      });
+    }
+    if (matchedRealId) {
+      mergeAccountRecords(matchedRealId, lid);
+    }
+  }
+}
+
+migrateDuplicateAccounts();
+
+function resolveCanonicalUserId(rawId, hintUsername = "") {
+  const id = String(rawId || "").trim();
+  if (!id) return null;
+
+  // 1. Check if this rawId is already linked as an oidc_sub on a real TG account
+  for (const [uid, rec] of Object.entries(usersDb)) {
+    if (!isLongOidcSub(uid) && rec && rec.oidc_sub === id) {
+      return uid;
+    }
+  }
+
+  // 2. If rawId is a long OIDC sub, match by username against existing real TG IDs
+  const cleanUser = String(hintUsername || usersDb[id]?.username || "").toLowerCase().replace(/^@/, "");
+  if (isLongOidcSub(id) && cleanUser) {
+    for (const [uid, rec] of Object.entries(usersDb)) {
+      if (!isLongOidcSub(uid) && rec) {
+        const u = String(rec.username || "").toLowerCase().replace(/^@/, "");
+        if (u && u === cleanUser) {
+          mergeAccountRecords(uid, id);
+          return uid;
+        }
+      }
+    }
+  }
+
+  // 3. If rawId is a real TG ID, absorb any lingering long OIDC sub with same username
+  if (!isLongOidcSub(id) && cleanUser) {
+    for (const [uid, rec] of Object.entries(usersDb)) {
+      if (isLongOidcSub(uid) && rec) {
+        const u = String(rec.username || "").toLowerCase().replace(/^@/, "");
+        if (u && u === cleanUser) {
+          mergeAccountRecords(id, uid);
+        }
+      }
+    }
+  }
+
+  return id;
+}
+
 function resolveUserRecord(uid) {
-  const id = String(uid);
+  const id = resolveCanonicalUserId(uid) || String(uid);
   if (PRO_USER_IDS.has(id)) {
     return { ...(usersDb[id] || {}), id, tier: "pro", expire: "LIFETIME" };
   }
@@ -88,23 +208,29 @@ function resolveUserRecord(uid) {
 }
 
 function deleteUserData(uid) {
-  const id = String(uid);
+  const id = resolveCanonicalUserId(uid) || String(uid);
+  const rec = usersDb[id];
+  const oidcSub = rec && rec.oidc_sub ? String(rec.oidc_sub) : null;
   const existed = Boolean(usersDb[id] || usageDb[id]);
   delete usersDb[id];
   delete usageDb[id];
+  if (oidcSub) {
+    delete usersDb[oidcSub];
+    delete usageDb[oidcSub];
+  }
   saveJson(USERS_DB_FILE, usersDb);
   saveJson(USAGE_DB_FILE, usageDb);
   return existed;
 }
 
 function resetUserUsage(uid) {
-  const id = String(uid);
+  const id = resolveCanonicalUserId(uid) || String(uid);
   delete usageDb[id];
   saveJson(USAGE_DB_FILE, usageDb);
 }
 
 function getUserUsage(uid) {
-  const id = String(uid);
+  const id = resolveCanonicalUserId(uid) || String(uid);
   const rec = resolveUserRecord(id);
   const cfg = TIER_CONFIG[rec.tier] || TIER_CONFIG.free;
   const date = todayUTC();
@@ -134,6 +260,22 @@ function getGlobalStats() {
     usersRegistered: totalUsers,
     optimizationsToday
   };
+}
+
+function getRequestBaseUrl(req) {
+  const proto = String(req.headers["x-forwarded-proto"] || req.protocol || "https").split(",")[0].trim();
+  const host = String(req.headers["x-forwarded-host"] || req.get("host") || "").split(",")[0].trim();
+  return host ? `${proto}://${host}` : "";
+}
+
+function buildAvatarUrl(req, rec) {
+  if (!rec || !rec.id) return null;
+  if (rec.tg_photo_file_id || rec.photo_url || rec.has_avatar) {
+    const base = getRequestBaseUrl(req);
+    const ver = rec.avatar_ver || 1;
+    return `${base}/api/avatar/${encodeURIComponent(rec.id)}?v=${ver}`;
+  }
+  return null;
 }
 
 // ── Signed Session Token Helpers ──
@@ -169,7 +311,7 @@ function parseCookies(cookieHeader) {
   return list;
 }
 
-// ── Express Middleware (Built-in CORS & Cookie Parser) ──
+// ── Express Middleware ──
 app.set("trust proxy", 1);
 app.use(express.json());
 
@@ -194,9 +336,57 @@ app.use((req, _res, next) => {
   const cookies = parseCookies(req.headers.cookie);
   const cookieToken = cookies.y2z_session;
   const session = verifySession(bearer || cookieToken);
-  req.userId = session && session.id ? String(session.id) : null;
+  req.userId = session && session.id ? resolveCanonicalUserId(session.id) : null;
   next();
 });
+
+// ── Telegram Bot Instance (Initialized early so Auth & Avatar endpoints can use it) ──
+let bot = null;
+if (BOT_TOKEN) {
+  bot = new TelegramBot(BOT_TOKEN, { polling: true });
+}
+
+async function syncTelegramProfilePhoto(uid, fallbackPhotoUrl = null) {
+  const id = resolveCanonicalUserId(uid) || String(uid);
+  const rec = resolveUserRecord(id);
+  let updated = false;
+
+  if (fallbackPhotoUrl && rec.photo_url !== fallbackPhotoUrl) {
+    rec.photo_url = fallbackPhotoUrl;
+    rec.has_avatar = true;
+    rec.avatar_ver = Date.now();
+    updated = true;
+  }
+
+  // Fetch official TG profile photo via Bot API for numeric Telegram User IDs
+  if (bot && !isLongOidcSub(id)) {
+    try {
+      const photos = await bot.getUserProfilePhotos(Number(id), { limit: 1 });
+      if (photos && photos.total_count > 0 && photos.photos[0] && photos.photos[0].length > 0) {
+        const sizes = photos.photos[0];
+        const bestPhoto = sizes[Math.min(sizes.length - 1, 1)]; // ~320px crisp avatar
+        if (rec.tg_photo_file_id !== bestPhoto.file_id) {
+          rec.tg_photo_file_id = bestPhoto.file_id;
+          rec.avatar_ver = Date.now();
+        }
+        rec.has_avatar = true;
+        updated = true;
+      } else if (!rec.photo_url) {
+        rec.tg_photo_file_id = null;
+        rec.has_avatar = false;
+        updated = true;
+      }
+    } catch {
+      // User may not have started the bot yet; keep fallbackPhotoUrl if present
+    }
+  }
+
+  if (updated || usersDb[id]) {
+    usersDb[id] = rec;
+    saveJson(USERS_DB_FILE, usersDb);
+  }
+  return rec;
+}
 
 // ── Telegram OIDC / Login Verification ──
 function verifyLegacyTelegramHash(data) {
@@ -222,6 +412,26 @@ function decodeJwtPayload(jwt) {
   }
 }
 
+function extractTgUserFromClaims(claims) {
+  if (!claims) return null;
+  // Prefer true numeric Telegram User ID (`id` / `telegram_id`) over pairwise `sub`
+  const realNumericId = claims.id || claims.telegram_id || claims.user_id || null;
+  const subId = claims.sub ? String(claims.sub) : null;
+  const rawId = realNumericId ? String(realNumericId) : subId;
+  if (!rawId) return null;
+
+  const username = claims.preferred_username || claims.username || "";
+  const canonicalId = resolveCanonicalUserId(rawId, username);
+
+  return {
+    id: canonicalId,
+    oidc_sub: subId && isLongOidcSub(subId) ? subId : null,
+    username,
+    display_name: claims.name || [claims.given_name, claims.family_name].filter(Boolean).join(" ").trim() || "Telegram User",
+    photo_url: claims.picture || claims.photo_url || null
+  };
+}
+
 // ── API Endpoints ──
 app.get("/", (_req, res) => {
   res.send("YeYintZ Auth + VIP Bot Backend Running.");
@@ -235,7 +445,40 @@ app.get("/api/telegram-config", (_req, res) => {
   });
 });
 
-app.get("/api/me", (req, res) => {
+// Secure Telegram Avatar Proxy (Never exposes BOT_TOKEN to frontend; 404 triggers default web logo)
+app.get("/api/avatar/:uid", async (req, res) => {
+  try {
+    const id = resolveCanonicalUserId(req.params.uid) || String(req.params.uid || "");
+    const rec = usersDb[id];
+    if (!rec) return res.status(404).json({ ok: false });
+
+    let fileUrl = null;
+    if (bot && rec.tg_photo_file_id) {
+      fileUrl = await bot.getFileLink(rec.tg_photo_file_id).catch(() => null);
+    }
+    if (!fileUrl && rec.photo_url) {
+      fileUrl = rec.photo_url;
+    }
+    if (!fileUrl) {
+      return res.status(404).json({ ok: false });
+    }
+
+    const imgRes = await fetch(fileUrl);
+    if (!imgRes.ok) {
+      return res.status(404).json({ ok: false });
+    }
+
+    const contentType = imgRes.headers.get("content-type") || "image/jpeg";
+    const buf = Buffer.from(await imgRes.arrayBuffer());
+    res.setHeader("Content-Type", contentType);
+    res.setHeader("Cache-Control", "public, max-age=3600");
+    return res.send(buf);
+  } catch {
+    return res.status(404).json({ ok: false });
+  }
+});
+
+app.get("/api/me", async (req, res) => {
   const stats = getGlobalStats();
   if (!req.userId) {
     return res.json({
@@ -247,17 +490,21 @@ app.get("/api/me", (req, res) => {
     });
   }
 
-  const rec = resolveUserRecord(req.userId);
+  const rec = await syncTelegramProfilePhoto(req.userId);
   const cfg = TIER_CONFIG[rec.tier] || TIER_CONFIG.free;
   const usage = getUserUsage(req.userId);
+  const avatarUrl = buildAvatarUrl(req, rec);
 
   res.json({
     logged_in: true,
     botUsername: BOT_USERNAME,
     user: {
       id: rec.id,
+      is_owner: String(rec.id) === OWNER_ID,
       username: rec.username,
       display_name: rec.display_name,
+      photo_url: avatarUrl,
+      avatar_url: avatarUrl,
       tier: cfg,
       expire: rec.expire
     },
@@ -273,13 +520,7 @@ app.post("/api/auth/telegram", async (req, res) => {
 
     if (body.id_token) {
       const claims = decodeJwtPayload(body.id_token);
-      if (claims && claims.sub) {
-        tgUser = {
-          id: String(claims.sub),
-          username: claims.preferred_username || claims.username || "",
-          display_name: claims.name || claims.given_name || "Telegram User"
-        };
-      }
+      tgUser = extractTgUserFromClaims(claims);
     } else if (body.code) {
       const cid = CLIENT_ID || (BOT_TOKEN ? BOT_TOKEN.split(":")[0] : "");
       const basicAuth = Buffer.from(`${cid}:${BOT_TOKEN}`).toString("base64");
@@ -297,28 +538,30 @@ app.post("/api/auth/telegram", async (req, res) => {
       });
       const tokenJson = await tokenRes.json();
       const claims = decodeJwtPayload(tokenJson.id_token);
-      if (!claims || !claims.sub) {
+      tgUser = extractTgUserFromClaims(claims);
+      if (!tgUser) {
         return res.status(401).json({ ok: false, error: "Telegram OIDC token exchange failed." });
       }
-      tgUser = {
-        id: String(claims.sub),
-        username: claims.preferred_username || claims.username || "",
-        display_name: claims.name || claims.given_name || "Telegram User"
-      };
     } else if (body.id && body.hash) {
       if (!verifyLegacyTelegramHash(body)) {
         return res.status(401).json({ ok: false, error: "Invalid Telegram signature." });
       }
+      const username = body.username || "";
       tgUser = {
-        id: String(body.id),
-        username: body.username || "",
-        display_name: [body.first_name, body.last_name].filter(Boolean).join(" ").trim() || "Telegram User"
+        id: resolveCanonicalUserId(String(body.id), username),
+        oidc_sub: null,
+        username,
+        display_name: [body.first_name, body.last_name].filter(Boolean).join(" ").trim() || "Telegram User",
+        photo_url: body.photo_url || null
       };
     } else if (body.user && body.user.id) {
+      const username = body.user.username || "";
       tgUser = {
-        id: String(body.user.id),
-        username: body.user.username || "",
-        display_name: [body.user.first_name, body.user.last_name].filter(Boolean).join(" ").trim() || "Telegram User"
+        id: resolveCanonicalUserId(String(body.user.id), username),
+        oidc_sub: null,
+        username,
+        display_name: [body.user.first_name, body.user.last_name].filter(Boolean).join(" ").trim() || "Telegram User",
+        photo_url: body.user.photo_url || null
       };
     }
 
@@ -330,32 +573,40 @@ app.post("/api/auth/telegram", async (req, res) => {
     const updated = {
       ...existing,
       id: tgUser.id,
+      oidc_sub: tgUser.oidc_sub || existing.oidc_sub || null,
       username: tgUser.username || existing.username || "",
-      display_name: tgUser.display_name || existing.display_name || "User"
+      display_name: tgUser.display_name || existing.display_name || "User",
+      photo_url: tgUser.photo_url || existing.photo_url || null
     };
     usersDb[tgUser.id] = updated;
     saveJson(USERS_DB_FILE, usersDb);
 
-    const sessionToken = signSession({ id: tgUser.id, ts: Date.now() });
+    const synced = await syncTelegramProfilePhoto(tgUser.id, tgUser.photo_url);
+    const sessionToken = signSession({ id: synced.id, ts: Date.now() });
+
     res.setHeader(
       "Set-Cookie",
       `y2z_session=${sessionToken}; Path=/; Max-Age=${30 * 24 * 60 * 60}; HttpOnly; Secure; SameSite=None`
     );
 
-    const cfg = TIER_CONFIG[updated.tier] || TIER_CONFIG.free;
-    const usage = getUserUsage(tgUser.id);
+    const cfg = TIER_CONFIG[synced.tier] || TIER_CONFIG.free;
+    const usage = getUserUsage(synced.id);
     const stats = getGlobalStats();
+    const avatarUrl = buildAvatarUrl(req, synced);
 
     res.json({
       ok: true,
       token: sessionToken,
       botUsername: BOT_USERNAME,
       user: {
-        id: updated.id,
-        username: updated.username,
-        display_name: updated.display_name,
+        id: synced.id,
+        is_owner: String(synced.id) === OWNER_ID,
+        username: synced.username,
+        display_name: synced.display_name,
+        photo_url: avatarUrl,
+        avatar_url: avatarUrl,
         tier: cfg,
-        expire: updated.expire
+        expire: synced.expire
       },
       usage,
       ...stats
@@ -385,13 +636,47 @@ app.post("/api/logout", (_req, res) => {
   res.json({ ok: true });
 });
 
-// ── Telegram VIP Payment & Admin Bot (HTML Parse Mode — Safe from _ underscores) ──
-if (BOT_TOKEN) {
-  const bot = new TelegramBot(BOT_TOKEN, { polling: true });
+// ── Telegram VIP Payment & Admin Bot (Clean Auto-Delete Chat History) ──
+if (bot) {
   const pendingPlan = {};
+  const chatHistory = new Map();
+  const chatQueues = new Map();
+
+  function enqueueChatTask(chatId, taskFn) {
+    const key = String(chatId);
+    const prev = chatQueues.get(key) || Promise.resolve();
+    const next = prev.then(taskFn).catch((err) => {
+      console.error("Bot chat task error:", err.message);
+    });
+    chatQueues.set(key, next);
+    return next;
+  }
+
+  async function purgeChatHistory(chatId) {
+    const key = String(chatId);
+    const ids = chatHistory.get(key) || [];
+    chatHistory.set(key, []);
+    for (const msgId of ids) {
+      await bot.deleteMessage(chatId, msgId).catch(() => {});
+    }
+  }
+
+  function trackMessageId(chatId, msgId) {
+    if (!msgId) return;
+    const key = String(chatId);
+    const list = chatHistory.get(key) || [];
+    list.push(msgId);
+    chatHistory.set(key, list);
+  }
+
+  async function sendCleanMessage(chatId, text, options = {}) {
+    const sent = await bot.sendMessage(chatId, text, options);
+    trackMessageId(chatId, sent.message_id);
+    return sent;
+  }
 
   function setUserTier(uid, tierKey, days) {
-    const id = String(uid);
+    const id = resolveCanonicalUserId(uid) || String(uid);
     const rec = resolveUserRecord(id);
     rec.tier = tierKey;
     rec.expire = days ? new Date(Date.now() + days * 86400000).toISOString() : null;
@@ -400,10 +685,11 @@ if (BOT_TOKEN) {
     return rec;
   }
 
-  function sendAdminPanel(chatId) {
+  async function sendAdminPanel(chatId) {
+    migrateDuplicateAccounts();
     const allIds = Array.from(new Set([...Object.keys(usersDb), ...PRO_USER_IDS, ...PLUS_USER_IDS]));
     if (!allIds.length) {
-      return bot.sendMessage(chatId, "📭 No registered users in database yet.");
+      return sendCleanMessage(chatId, "📭 No registered users in database yet.");
     }
 
     const lines = ["👑 <b>YeYintZ Admin Panel</b>\n"];
@@ -429,176 +715,212 @@ if (BOT_TOKEN) {
 
     lines.push("\n<i>Commands: /del &lt;id&gt; · /reset &lt;id&gt; · /panel</i>");
 
-    return bot.sendMessage(chatId, lines.join("\n"), {
+    return sendCleanMessage(chatId, lines.join("\n"), {
       parse_mode: "HTML",
       reply_markup: { inline_keyboard: keyboard }
     });
   }
 
-  bot.onText(/\/start(?:\s+(.+))?/, async (msg, match) => {
+  // Unified message router: ALWAYS deletes previous bot/command messages first
+  bot.on("message", (msg) => {
+    if (!msg || !msg.chat || !msg.from) return;
     const chatId = msg.chat.id;
-    const uid = String(msg.from.id);
-    const param = (match && match[1] ? match[1].trim() : "");
+    const uid = resolveCanonicalUserId(String(msg.from.id), msg.from.username || "");
+    const text = String(msg.text || "").trim();
 
-    const existing = resolveUserRecord(uid);
-    usersDb[uid] = {
-      ...existing,
-      id: uid,
-      username: msg.from.username || existing.username || "",
-      display_name: [msg.from.first_name, msg.from.last_name].filter(Boolean).join(" ").trim() || "User"
-    };
-    saveJson(USERS_DB_FILE, usersDb);
+    enqueueChatTask(chatId, async () => {
+      // 1. Delete all previous messages in this chat
+      await purgeChatHistory(chatId);
 
-    if (param === "buy_plus" || param === "buy_pro") {
-      const plan = param === "buy_plus" ? "plus" : "pro";
-      pendingPlan[uid] = plan;
-      const priceText = plan === "plus" ? "Plus (1 Month) — 3,000 MMK" : "Pro (3 Months) — 5,000 MMK";
-      return bot.sendMessage(
+      // 2. Track user's incoming message (except payment photo receipts) so next message clears it too
+      if (!msg.photo) {
+        trackMessageId(chatId, msg.message_id);
+      }
+
+      // 3. Sync user record & Telegram profile photo under canonical TG ID
+      const existing = resolveUserRecord(uid);
+      usersDb[uid] = {
+        ...existing,
+        id: uid,
+        username: msg.from.username || existing.username || "",
+        display_name: [msg.from.first_name, msg.from.last_name].filter(Boolean).join(" ").trim() || "User"
+      };
+      saveJson(USERS_DB_FILE, usersDb);
+      await syncTelegramProfilePhoto(uid);
+
+      // 4. Route Commands & Messages
+      if (msg.photo && msg.photo.length > 0) {
+        const plan = pendingPlan[uid] || "pro";
+        const uname = msg.from.username ? `@${escapeHtml(msg.from.username)}` : escapeHtml(msg.from.first_name || "User");
+        const photoId = msg.photo[msg.photo.length - 1].file_id;
+
+        await sendCleanMessage(chatId, "✅ Screenshot လက်ခံရရှိပါပြီ။ Admin အတည်ပြုပေးသည်ကို ခဏစောင့်ပေးပါ။");
+
+        await bot.sendPhoto(OWNER_ID, photoId, {
+          caption:
+            `💰 <b>New Payment Proof</b>\n` +
+            `User: ${uname} (<code>${uid}</code>)\n` +
+            `Requested Plan: <b>${escapeHtml(plan.toUpperCase())}</b>`,
+          parse_mode: "HTML",
+          reply_markup: {
+            inline_keyboard: [
+              [
+                { text: "✅ Confirm Plus (1M)", callback_data: `adm_plus_${uid}` },
+                { text: "💎 Confirm Pro (3M)", callback_data: `adm_pro_${uid}` }
+              ],
+              [{ text: "❌ Reject", callback_data: `adm_rej_${uid}` }]
+            ]
+          }
+        });
+        return;
+      }
+
+      const startMatch = text.match(/^\/start(?:\s+(.+))?$/i);
+      if (startMatch) {
+        const param = (startMatch[1] || "").trim();
+        if (param === "buy_plus" || param === "buy_pro") {
+          const plan = param === "buy_plus" ? "plus" : "pro";
+          pendingPlan[uid] = plan;
+          const priceText = plan === "plus" ? "Plus (1 Month) — 3,000 MMK" : "Pro (3 Months) — 5,000 MMK";
+          await sendCleanMessage(
+            chatId,
+            `💳 <b>Upgrade to ${escapeHtml(priceText)}</b>\n\n` +
+            `KPay Number: <code>${escapeHtml(KPAY_NUMBER)}</code>\n` +
+            `Account Name: <b>${escapeHtml(KPAY_NAME)}</b>\n\n` +
+            `ငွေလွှဲပြီးပါက <b>Screenshot</b> ကို ဒီ Chat ထဲသို့ ပို့ပေးပါ။ Admin စစ်ဆေးပြီး ချက်ချင်း Approve ပေးပါမည်။`,
+            { parse_mode: "HTML" }
+          );
+          return;
+        }
+
+        const u = resolveUserRecord(uid);
+        const safeName = escapeHtml(msg.from.first_name || "Creator");
+        const safeTier = escapeHtml(u.tier.toUpperCase());
+        await sendCleanMessage(
+          chatId,
+          `👋 Welcome <b>${safeName}</b>!\n\n` +
+          `Your ID: <code>${uid}</code>\n` +
+          `Current Plan: <b>${safeTier}</b>\n\n` +
+          `• <b>Plus (1 Month)</b>: 3,000 MMK (250MB, 1440p, 10/day)\n` +
+          `• <b>Pro (3 Months)</b>: 5,000 MMK (500MB, 4K, 120 FPS Pro, Unlimited + Software Access)\n\n` +
+          `Plan ဝယ်ယူရန် Website မှ Buy ခလုတ်ကို နှိပ်ပါ သို့မဟုတ် ငွေလွှဲ Screenshot ပို့ပေးပါ။`,
+          {
+            parse_mode: "HTML",
+            reply_markup: {
+              inline_keyboard: [
+                [
+                  { text: "⭐ Buy Plus (3,000 MMK)", callback_data: "select_plus" },
+                  { text: "💎 Buy Pro (5,000 MMK)", callback_data: "select_pro" }
+                ],
+                [{ text: "🌐 Open TikTok Optimizer", url: `${ALLOWED_ORIGIN}/engine/` }]
+              ]
+            }
+          }
+        );
+        return;
+      }
+
+      if (/^\/panel$/i.test(text) && uid === OWNER_ID) {
+        await sendAdminPanel(chatId);
+        return;
+      }
+
+      const delMatch = text.match(/^\/(?:del|delete)\s+(\d+)$/i);
+      if (delMatch && uid === OWNER_ID) {
+        const targetId = delMatch[1];
+        const removed = deleteUserData(targetId);
+        if (removed) {
+          await sendCleanMessage(chatId, `🗑 User <code>${targetId}</code> ၏ Account နှင့် Data အားလုံးကို အပြီးတိုင် ဖျက်လိုက်ပါပြီ။`, { parse_mode: "HTML" });
+        } else {
+          await sendCleanMessage(chatId, `⚠️ User <code>${targetId}</code> ကို Database ထဲတွင် မတွေ့ပါ။`, { parse_mode: "HTML" });
+        }
+        return;
+      }
+
+      const resetMatch = text.match(/^\/reset\s+(\d+)$/i);
+      if (resetMatch && uid === OWNER_ID) {
+        const targetId = resetMatch[1];
+        resetUserUsage(targetId);
+        await sendCleanMessage(chatId, `🔄 User <code>${targetId}</code> ၏ Usage အကြိမ်ရေကို Reset လုပ်ပြီးပါပြီ။`, { parse_mode: "HTML" });
+        return;
+      }
+
+      // Default response for any other text message (after deleting old messages)
+      const u = resolveUserRecord(uid);
+      await sendCleanMessage(
         chatId,
-        `💳 <b>Upgrade to ${escapeHtml(priceText)}</b>\n\n` +
-        `KPay Number: <code>${escapeHtml(KPAY_NUMBER)}</code>\n` +
-        `Account Name: <b>${escapeHtml(KPAY_NAME)}</b>\n\n` +
-        `ငွေလွှဲပြီးပါက <b>Screenshot</b> ကို ဒီ Chat ထဲသို့ ပို့ပေးပါ။ Admin စစ်ဆေးပြီး ချက်ချင်း Approve ပေးပါမည်။`,
+        `ℹ️ <b>Y2Z Engine Bot</b>\n\n` +
+        `ID: <code>${uid}</code> · Plan: <b>${escapeHtml(u.tier.toUpperCase())}</b>\n` +
+        `• /start — Plan များကြည့်ရန်နှင့် Upgrade လုပ်ရန်` +
+        (uid === OWNER_ID ? `\n• /panel — Admin Panel ဖွင့်ရန်` : ""),
         { parse_mode: "HTML" }
       );
-    }
-
-    const u = resolveUserRecord(uid);
-    const safeName = escapeHtml(msg.from.first_name || "Creator");
-    const safeTier = escapeHtml(u.tier.toUpperCase());
-    await bot.sendMessage(
-      chatId,
-      `👋 Welcome <b>${safeName}</b>!\n\n` +
-      `Your ID: <code>${uid}</code>\n` +
-      `Current Plan: <b>${safeTier}</b>\n\n` +
-      `• <b>Plus (1 Month)</b>: 3,000 MMK (250MB, 1440p, 10/day)\n` +
-      `• <b>Pro (3 Months)</b>: 5,000 MMK (500MB, 4K, 120 FPS Pro, Unlimited + Software Access)\n\n` +
-      `Plan ဝယ်ယူရန် Website မှ Buy ခလုတ်ကို နှိပ်ပါ သို့မဟုတ် ငွေလွှဲ Screenshot ပို့ပေးပါ။`,
-      {
-        parse_mode: "HTML",
-        reply_markup: {
-          inline_keyboard: [
-            [
-              { text: "⭐ Buy Plus (3,000 MMK)", callback_data: "select_plus" },
-              { text: "💎 Buy Pro (5,000 MMK)", callback_data: "select_pro" }
-            ],
-            [{ text: "🌐 Open TikTok Optimizer", url: `${ALLOWED_ORIGIN}/engine/` }]
-          ]
-        }
-      }
-    );
-  });
-
-  // Admin Panel Command
-  bot.onText(/\/panel/, async (msg) => {
-    if (String(msg.from.id) !== OWNER_ID) return;
-    await sendAdminPanel(msg.chat.id);
-  });
-
-  // Admin Delete User Account & Data Command: /del <user_id>
-  bot.onText(/\/(?:del|delete)\s+(\d+)/, async (msg, match) => {
-    if (String(msg.from.id) !== OWNER_ID) return;
-    const targetId = match[1];
-    const removed = deleteUserData(targetId);
-    if (removed) {
-      await bot.sendMessage(msg.chat.id, `🗑 User <code>${targetId}</code> ၏ Account နှင့် Data အားလုံးကို အပြီးတိုင် ဖျက်လိုက်ပါပြီ။`, { parse_mode: "HTML" });
-    } else {
-      await bot.sendMessage(msg.chat.id, `⚠️ User <code>${targetId}</code> ကို Database ထဲတွင် မတွေ့ပါ။`, { parse_mode: "HTML" });
-    }
-  });
-
-  // Admin Reset User Daily Usage Command: /reset <user_id>
-  bot.onText(/\/reset\s+(\d+)/, async (msg, match) => {
-    if (String(msg.from.id) !== OWNER_ID) return;
-    const targetId = match[1];
-    resetUserUsage(targetId);
-    await bot.sendMessage(msg.chat.id, `🔄 User <code>${targetId}</code> ၏ Usage အကြိမ်ရေကို Reset လုပ်ပြီးပါပြီ။`, { parse_mode: "HTML" });
-  });
-
-  // Receive Payment Screenshot
-  bot.on("photo", async (msg) => {
-    const uid = String(msg.from.id);
-    const plan = pendingPlan[uid] || "pro";
-    const uname = msg.from.username ? `@${escapeHtml(msg.from.username)}` : escapeHtml(msg.from.first_name || "User");
-    const photoId = msg.photo[msg.photo.length - 1].file_id;
-
-    await bot.sendMessage(msg.chat.id, "✅ Screenshot လက်ခံရရှိပါပြီ။ Admin အတည်ပြုပေးသည်ကို ခဏစောင့်ပေးပါ။");
-
-    await bot.sendPhoto(OWNER_ID, photoId, {
-      caption:
-        `💰 <b>New Payment Proof</b>\n` +
-        `User: ${uname} (<code>${uid}</code>)\n` +
-        `Requested Plan: <b>${escapeHtml(plan.toUpperCase())}</b>`,
-      parse_mode: "HTML",
-      reply_markup: {
-        inline_keyboard: [
-          [
-            { text: "✅ Confirm Plus (1M)", callback_data: `adm_plus_${uid}` },
-            { text: "💎 Confirm Pro (3M)", callback_data: `adm_pro_${uid}` }
-          ],
-          [{ text: "❌ Reject", callback_data: `adm_rej_${uid}` }]
-        ]
-      }
     });
   });
 
   // Inline Button Callbacks
-  bot.on("callback_query", async (query) => {
+  bot.on("callback_query", (query) => {
     const data = query.data || "";
-    const fromId = String(query.from.id);
+    const fromId = resolveCanonicalUserId(String(query.from.id), query.from.username || "");
+    const chatId = query.message.chat.id;
 
-    if (data === "select_plus" || data === "select_pro") {
-      const plan = data === "select_plus" ? "plus" : "pro";
-      pendingPlan[fromId] = plan;
-      const priceText = plan === "plus" ? "Plus (1 Month) — 3,000 MMK" : "Pro (3 Months) — 5,000 MMK";
-      await bot.answerCallbackQuery(query.id);
-      return bot.sendMessage(
-        query.message.chat.id,
-        `💳 <b>Upgrade to ${escapeHtml(priceText)}</b>\n\n` +
-        `KPay Number: <code>${escapeHtml(KPAY_NUMBER)}</code>\n` +
-        `Account Name: <b>${escapeHtml(KPAY_NAME)}</b>\n\n` +
-        `ငွေလွှဲ Screenshot ကို ဒီ Chat ထဲ ပို့ပေးပါ။`,
-        { parse_mode: "HTML" }
-      );
-    }
+    enqueueChatTask(chatId, async () => {
+      if (data === "select_plus" || data === "select_pro") {
+        await purgeChatHistory(chatId);
+        const plan = data === "select_plus" ? "plus" : "pro";
+        pendingPlan[fromId] = plan;
+        const priceText = plan === "plus" ? "Plus (1 Month) — 3,000 MMK" : "Pro (3 Months) — 5,000 MMK";
+        await bot.answerCallbackQuery(query.id);
+        await sendCleanMessage(
+          chatId,
+          `💳 <b>Upgrade to ${escapeHtml(priceText)}</b>\n\n` +
+          `KPay Number: <code>${escapeHtml(KPAY_NUMBER)}</code>\n` +
+          `Account Name: <b>${escapeHtml(KPAY_NAME)}</b>\n\n` +
+          `ငွေလွှဲ Screenshot ကို ဒီ Chat ထဲ ပို့ပေးပါ။`,
+          { parse_mode: "HTML" }
+        );
+        return;
+      }
 
-    if (fromId !== OWNER_ID) {
-      return bot.answerCallbackQuery(query.id, { text: "Admin only.", show_alert: true });
-    }
+      if (fromId !== OWNER_ID) {
+        await bot.answerCallbackQuery(query.id, { text: "Admin only.", show_alert: true });
+        return;
+      }
 
-    if (data.startsWith("adm_plus_")) {
-      const targetId = data.replace("adm_plus_", "");
-      setUserTier(targetId, "plus", 30);
-      await bot.answerCallbackQuery(query.id, { text: "Plus Activated!" });
-      await bot.sendMessage(query.message.chat.id, `✅ User <code>${targetId}</code> upgraded to <b>PLUS (30 Days)</b>.`, { parse_mode: "HTML" });
-      await bot.sendMessage(targetId, "🎉 သင်၏ <b>Plus (1 Month)</b> Plan ကို Admin မှ အတည်ပြုပေးလိုက်ပါပြီ! Website ကို Refresh လုပ်ပြီး အသုံးပြုနိုင်ပါပြီ။", { parse_mode: "HTML" }).catch(() => {});
-    } else if (data.startsWith("adm_pro_")) {
-      const targetId = data.replace("adm_pro_", "");
-      setUserTier(targetId, "pro", 90);
-      await bot.answerCallbackQuery(query.id, { text: "Pro Activated!" });
-      await bot.sendMessage(query.message.chat.id, `💎 User <code>${targetId}</code> upgraded to <b>PRO (90 Days)</b>.`, { parse_mode: "HTML" });
-      await bot.sendMessage(targetId, "🎉 သင်၏ <b>Pro (3 Months)</b> Plan ကို Admin မှ အတည်ပြုပေးလိုက်ပါပြီ! 120 FPS Pro နှင့် Unlimited Upload ကို ချက်ချင်း သုံးနိုင်ပါပြီ။", { parse_mode: "HTML" }).catch(() => {});
-    } else if (data.startsWith("adm_free_")) {
-      const targetId = data.replace("adm_free_", "");
-      setUserTier(targetId, "free", null);
-      await bot.answerCallbackQuery(query.id, { text: "Set to Free." });
-      await bot.sendMessage(query.message.chat.id, `🆓 User <code>${targetId}</code> set to <b>FREE</b>.`, { parse_mode: "HTML" });
-    } else if (data.startsWith("adm_rst_")) {
-      const targetId = data.replace("adm_rst_", "");
-      resetUserUsage(targetId);
-      await bot.answerCallbackQuery(query.id, { text: "Usage Reset!" });
-      await bot.sendMessage(query.message.chat.id, `🔄 User <code>${targetId}</code> usage counter reset to 0.`, { parse_mode: "HTML" });
-    } else if (data.startsWith("adm_del_")) {
-      const targetId = data.replace("adm_del_", "");
-      deleteUserData(targetId);
-      await bot.answerCallbackQuery(query.id, { text: "User & Data Deleted!", show_alert: true });
-      await bot.sendMessage(query.message.chat.id, `🗑 User <code>${targetId}</code> ၏ Account နှင့် Data အားလုံးကို ဖျက်လိုက်ပါပြီ။`, { parse_mode: "HTML" });
-    } else if (data.startsWith("adm_rej_")) {
-      const targetId = data.replace("adm_rej_", "");
-      await bot.answerCallbackQuery(query.id, { text: "Rejected." });
-      await bot.sendMessage(query.message.chat.id, `❌ Rejected payment for <code>${targetId}</code>.`, { parse_mode: "HTML" });
-      await bot.sendMessage(targetId, "❌ သင်ပို့ထားသော ငွေလွှဲ Screenshot ကို အတည်မပြုနိုင်ပါ။ ကျေးဇူးပြု၍ Admin ထံ ဆက်သွယ်ပေးပါ။").catch(() => {});
-    }
+      if (data.startsWith("adm_plus_")) {
+        const targetId = data.replace("adm_plus_", "");
+        setUserTier(targetId, "plus", 30);
+        await bot.answerCallbackQuery(query.id, { text: "Plus Activated!" });
+        await sendCleanMessage(chatId, `✅ User <code>${targetId}</code> upgraded to <b>PLUS (30 Days)</b>.`, { parse_mode: "HTML" });
+        await sendCleanMessage(targetId, "🎉 သင်၏ <b>Plus (1 Month)</b> Plan ကို Admin မှ အတည်ပြုပေးလိုက်ပါပြီ! Website ကို Refresh လုပ်ပြီး အသုံးပြုနိုင်ပါပြီ။", { parse_mode: "HTML" }).catch(() => {});
+      } else if (data.startsWith("adm_pro_")) {
+        const targetId = data.replace("adm_pro_", "");
+        setUserTier(targetId, "pro", 90);
+        await bot.answerCallbackQuery(query.id, { text: "Pro Activated!" });
+        await sendCleanMessage(chatId, `💎 User <code>${targetId}</code> upgraded to <b>PRO (90 Days)</b>.`, { parse_mode: "HTML" });
+        await sendCleanMessage(targetId, "🎉 သင်၏ <b>Pro (3 Months)</b> Plan ကို Admin မှ အတည်ပြုပေးလိုက်ပါပြီ! 120 FPS Pro နှင့် Unlimited Upload ကို ချက်ချင်း သုံးနိုင်ပါပြီ။", { parse_mode: "HTML" }).catch(() => {});
+      } else if (data.startsWith("adm_free_")) {
+        const targetId = data.replace("adm_free_", "");
+        setUserTier(targetId, "free", null);
+        await bot.answerCallbackQuery(query.id, { text: "Set to Free." });
+        await sendCleanMessage(chatId, `🆓 User <code>${targetId}</code> set to <b>FREE</b>.`, { parse_mode: "HTML" });
+      } else if (data.startsWith("adm_rst_")) {
+        const targetId = data.replace("adm_rst_", "");
+        resetUserUsage(targetId);
+        await bot.answerCallbackQuery(query.id, { text: "Usage Reset!" });
+        await sendCleanMessage(chatId, `🔄 User <code>${targetId}</code> usage counter reset to 0.`, { parse_mode: "HTML" });
+      } else if (data.startsWith("adm_del_")) {
+        const targetId = data.replace("adm_del_", "");
+        deleteUserData(targetId);
+        await bot.answerCallbackQuery(query.id, { text: "User & Data Deleted!", show_alert: true });
+        await sendCleanMessage(chatId, `🗑 User <code>${targetId}</code> ၏ Account နှင့် Data အားလုံးကို ဖျက်လိုက်ပါပြီ။`, { parse_mode: "HTML" });
+      } else if (data.startsWith("adm_rej_")) {
+        const targetId = data.replace("adm_rej_", "");
+        await bot.answerCallbackQuery(query.id, { text: "Rejected." });
+        await sendCleanMessage(chatId, `❌ Rejected payment for <code>${targetId}</code>.`, { parse_mode: "HTML" });
+        await sendCleanMessage(targetId, "❌ သင်ပို့ထားသော ငွေလွှဲ Screenshot ကို အတည်မပြုနိုင်ပါ။ ကျေးဇူးပြု၍ Admin ထံ ဆက်သွယ်ပေးပါ။").catch(() => {});
+      }
+    });
   });
 }
 
