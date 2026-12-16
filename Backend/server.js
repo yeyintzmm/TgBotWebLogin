@@ -635,19 +635,41 @@ app.get("/api/zernio/config", async (req, res) => {
   }
 });
 
+app.get("/api/zernio/accounts", async (req, res) => {
+  if (!req.userId) return res.status(401).json({ ok: false, error: "Not logged in." });
+  try {
+    const record = await getZernioCredential(req.userId);
+    if (!record?.api_key_ciphertext) return res.status(400).json({ ok: false, error: "Save your Zernio API key first." });
+    const data = await zernioRequest(decryptSecret(record.api_key_ciphertext), "/v1/accounts", { method: "GET" });
+    const list = Array.isArray(data) ? data : (data?.accounts || data?.data || []);
+    const accounts = list.filter((item) => String(item?.platform || item?.type || "").toLowerCase() === "tiktok").map((item) => ({
+      id: String(item?.id || item?._id || item?.accountId || ""),
+      username: String(item?.username || item?.handle || item?.profile?.username || ""),
+      name: String(item?.name || item?.displayName || item?.profile?.name || "")
+    })).filter((item) => item.id);
+    return res.json({ ok: true, accounts, selectedAccountId: record.account_id || "" });
+  } catch (err) {
+    return res.status(Number(err.status) >= 400 && Number(err.status) < 500 ? 502 : 500).json({ ok: false, error: err.message || "Could not load TikTok accounts." });
+  }
+});
+
 app.put("/api/zernio/config", async (req, res) => {
   if (!req.userId) return res.status(401).json({ ok: false, error: "Not logged in." });
   const apiKey = String(req.body?.apiKey || "").trim();
   const accountId = String(req.body?.accountId || "").trim();
-  if (!/^sk_[A-Za-z0-9_-]{8,}$/.test(apiKey)) return res.status(400).json({ ok: false, error: "Enter a valid Zernio API key beginning with sk_." });
+  if (apiKey && !/^sk_[A-Za-z0-9_-]{8,}$/.test(apiKey)) return res.status(400).json({ ok: false, error: "Enter a valid Zernio API key beginning with sk_." });
   if (!supabaseReady()) return res.status(503).json({ ok: false, error: "Supabase is not active/configured. Add SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY to the deployment environment." });
   try {
+    const existing = await getZernioCredential(req.userId);
+    if (!apiKey && !existing?.api_key_ciphertext) return res.status(400).json({ ok: false, error: "Save your Zernio API key first." });
+    const payload = { user_id: String(req.userId), account_id: accountId || existing?.account_id || null, updated_at: new Date().toISOString() };
+    if (apiKey) payload.api_key_ciphertext = encryptSecret(apiKey);
     await supabaseFetch("zernio_credentials", {
       method: "POST",
       headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
-      body: JSON.stringify({ user_id: String(req.userId), api_key_ciphertext: encryptSecret(apiKey), account_id: accountId || null, updated_at: new Date().toISOString() })
+      body: JSON.stringify(payload)
     });
-    return res.json({ ok: true, configured: true, accountId });
+    return res.json({ ok: true, configured: true, accountId: accountId || existing?.account_id || "" });
   } catch (err) {
     return res.status(502).json({ ok: false, error: err.message || "Could not save Zernio settings." });
   }
