@@ -1,6 +1,6 @@
 <div align="center">
 
-# Y2Z Engine
+# Y2Z Engine (Open Source)
 
 ### A focused video optimization workspace for creators
 
