@@ -110,3 +110,19 @@ This repository is maintained for the Y2Z Engine project. Add a project-specific
 **Built for a cleaner creator workflow.**
 
 </div>
+
+## Render deployment
+
+The repository includes `render.yaml` with the deployment path already set to `Backend`.
+
+For an existing service, use these settings:
+
+```text
+Branch: main
+Root Directory: Backend
+Build Command: npm ci
+Start Command: npm start
+Health Check Path: /
+```
+
+The service starts `Backend/server.js` through the `start` script in `Backend/package.json`. Add the required environment variables in the service settings; do not commit their values.
