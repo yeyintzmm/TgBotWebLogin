@@ -1092,7 +1092,7 @@ function reserveDailyQuota(id) {
     ? Number(prevPending.count || 0)
     : 0;
   if (used + activePending >= cfg.dailyLimit) return false;
-  pendingQuota.set(id, { date, count: activePending + 1, expires: Date.now() + 10 * 60 * 1000 });
+  pendingQuota.set(id, { date, count: activePending + 1, expires: Date.now() + 30 * 60 * 1000 });
   return true;
 }
 
@@ -1102,7 +1102,7 @@ app.get("/api/engine-ticket", (req, res) => {
   const rec = resolveUserRecord(req.userId);
   const cfg = TIER_CONFIG[rec.tier] || TIER_CONFIG.free;
   if (!reserveDailyQuota(String(req.userId))) return res.status(429).json({ ok: false, error: "Daily optimization quota exhausted." });
-  const payload = { uid: String(req.userId), tier: cfg.tier, max_bytes: cfg.tierMB * 1024 * 1024, allowed_modes: cfg.tierFPS >= 120 ? ["original", "ffmpeg"] : ["original"], exp: Math.floor(Date.now() / 1000) + 300, nonce: crypto.randomBytes(12).toString("base64url") };
+  const payload = { uid: String(req.userId), tier: cfg.tier, max_bytes: cfg.tierMB * 1024 * 1024, allowed_modes: cfg.tierFPS >= 120 ? ["original", "ffmpeg"] : ["original"], exp: Math.floor(Date.now() / 1000) + 1800, nonce: crypto.randomBytes(12).toString("base64url") };
   const encoded = Buffer.from(JSON.stringify(payload)).toString("base64url");
   const signature = crypto.createHmac("sha256", VIDEO_ENGINE_SECRET).update(encoded).digest("base64url");
   res.json({ ok: true, ticket: `${encoded}.${signature}`, expiresAt: payload.exp });
