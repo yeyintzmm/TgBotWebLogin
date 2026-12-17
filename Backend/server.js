@@ -3,6 +3,8 @@
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
+const os = require("os");
+const { pipeline } = require("stream/promises");
 const express = require("express");
 const TelegramBot = require("node-telegram-bot-api");
 const { MongoClient } = require("mongodb");
@@ -14,15 +16,31 @@ const BOT_TOKEN = String(process.env.TELEGRAM_BOT_TOKEN || "").trim();
 const BOT_USERNAME = String(process.env.TELEGRAM_BOT_USERNAME || "").replace(/^@/, "").trim();
 const CLIENT_ID = String(process.env.TELEGRAM_CLIENT_ID || "").trim();
 const OWNER_ID = "6010873017"; // Fixed owner Telegram ID; do not override from environment.
-const SESSION_SECRET = String(process.env.SESSION_SECRET || "yeyintz-secret-key-change-me").trim();
+const SESSION_SECRET = String(process.env.SESSION_SECRET || "").trim();
+if (!SESSION_SECRET || SESSION_SECRET.length < 32 || SESSION_SECRET === "yeyintz-secret-key-change-me") {
+  throw new Error("SESSION_SECRET must be configured and at least 32 characters long.");
+}
+const CLIENT_SECRET = String(process.env.TELEGRAM_CLIENT_SECRET || "").trim();
+const ALLOWED_REDIRECT_URIS = new Set(
+  String(process.env.ALLOWED_REDIRECT_URIS || "").split(",").map((value) => value.trim().replace(/\/+$/, "")).filter(Boolean)
+);
 const ALLOWED_ORIGINS = new Set(
   String(process.env.ALLOWED_ORIGIN || "https://yeyintz.site,https://www.yeyintz.site")
     .split(",").map((value) => value.trim().replace(/\/+$/, "")).filter(Boolean)
 );
 const PRIMARY_ORIGIN = Array.from(ALLOWED_ORIGINS)[0] || "https://yeyintz.site";
+function normalizeRedirectUri(value) {
+  try { const u = new URL(String(value || "")); u.pathname = u.pathname.replace(/\/+$/, "") || "/"; return u.toString(); } catch { return ""; }
+}
+for (const origin of ALLOWED_ORIGINS) {
+  ALLOWED_REDIRECT_URIS.add(`${origin}/`);
+  ALLOWED_REDIRECT_URIS.add(`${origin}/engine/`);
+}
+
 const MONGODB_URI = String(process.env.MONGODB_URI || "").trim();
 const MONGODB_DB = String(process.env.MONGODB_DB || "y2z_engine").trim();
 const ZERNIO_API_BASE = "https://zernio.com/api";
+const VIDEO_ENGINE_SECRET = String(process.env.VIDEO_ENGINE_SECRET || "").trim();
 let mongoClient = null;
 let mongoConnectionPromise = null;
 let mongoDatabase = null;
@@ -35,6 +53,8 @@ const KPAY_NUMBER = String(process.env.KPAY_NUMBER || "09xxxxxxxxx").trim();
 const KPAY_NAME = String(process.env.KPAY_NAME || "Ye Yint").trim();
 
 const PRO_USER_IDS = new Set((process.env.PRO_USER_IDS || "").split(",").map((s) => s.trim()).filter(Boolean));
+const pendingQuota = new Map();
+
 const PLUS_USER_IDS = new Set((process.env.PLUS_USER_IDS || "").split(",").map((s) => s.trim()).filter(Boolean));
 
 // ── MongoDB persistence; legacy JSON is read only for one-time migration ──
@@ -233,9 +253,9 @@ function todayUTC() {
 }
 
 const TIER_CONFIG = {
-  free: { tier: "free", tierLabel: "Free", tierMB: 150, tierRes: "1080p", tierFPS: 60, dailyLimit: 3 },
-  plus: { tier: "plus", tierLabel: "Plus", tierMB: 250, tierRes: "1440p", tierFPS: 60, dailyLimit: 10 },
-  pro:  { tier: "pro",  tierLabel: "Pro",  tierMB: 500, tierRes: "4K",    tierFPS: 120, dailyLimit: null }
+  free: { tier: "free", tierLabel: "Free", tierMB: 90, tierRes: "1080p", tierFPS: 60, dailyLimit: 3 },
+  plus: { tier: "plus", tierLabel: "Plus", tierMB: 250, tierRes: "1080p", tierFPS: 60, dailyLimit: 10 },
+  pro:  { tier: "pro",  tierLabel: "Pro",  tierMB: 500, tierRes: "1080p",    tierFPS: 120, dailyLimit: null }
 };
 
 const TIER_RANK = { free: 0, plus: 1, pro: 2 };
@@ -301,19 +321,11 @@ function migrateDuplicateAccounts() {
     if (!lRec) continue;
     const lUser = String(lRec.username || "").toLowerCase().replace(/^@/, "");
     let matchedRealId = realIds.find((rid) => usersDb[rid] && usersDb[rid].oidc_sub === lid);
-    if (!matchedRealId && lUser) {
-      matchedRealId = realIds.find((rid) => {
-        const rUser = String(usersDb[rid]?.username || "").toLowerCase().replace(/^@/, "");
-        return rUser && rUser === lUser;
-      });
-    }
     if (matchedRealId) {
       mergeAccountRecords(matchedRealId, lid);
     }
   }
 }
-
-migrateDuplicateAccounts();
 
 function resolveCanonicalUserId(rawId, hintUsername = "") {
   const id = String(rawId || "").trim();
@@ -325,42 +337,19 @@ function resolveCanonicalUserId(rawId, hintUsername = "") {
     }
   }
 
-  const cleanUser = String(hintUsername || usersDb[id]?.username || "").toLowerCase().replace(/^@/, "");
-  if (isLongOidcSub(id) && cleanUser) {
-    for (const [uid, rec] of Object.entries(usersDb)) {
-      if (!isLongOidcSub(uid) && rec) {
-        const u = String(rec.username || "").toLowerCase().replace(/^@/, "");
-        if (u && u === cleanUser) {
-          mergeAccountRecords(uid, id);
-          return uid;
-        }
-      }
-    }
-  }
-
-  if (!isLongOidcSub(id) && cleanUser) {
-    for (const [uid, rec] of Object.entries(usersDb)) {
-      if (isLongOidcSub(uid) && rec) {
-        const u = String(rec.username || "").toLowerCase().replace(/^@/, "");
-        if (u && u === cleanUser) {
-          mergeAccountRecords(id, uid);
-        }
-      }
-    }
-  }
-
   return id;
+}
+
+function getStoredUserRecord(uid) {
+  const id = resolveCanonicalUserId(uid) || String(uid);
+  return usersDb[id] || { id, username: "", display_name: "User", tier: "free", expire: null };
 }
 
 function resolveUserRecord(uid) {
   const id = resolveCanonicalUserId(uid) || String(uid);
-  if (PRO_USER_IDS.has(id)) {
-    return { ...(usersDb[id] || {}), id, tier: "pro", expire: "LIFETIME" };
-  }
-  if (PLUS_USER_IDS.has(id)) {
-    return { ...(usersDb[id] || {}), id, tier: "plus", expire: "LIFETIME" };
-  }
-  const rec = usersDb[id] || { id, username: "", display_name: "User", tier: "free", expire: null };
+  const rec = getStoredUserRecord(id);
+  if (PRO_USER_IDS.has(id)) return { ...rec, id, tier: "pro", expire: "LIFETIME" };
+  if (PLUS_USER_IDS.has(id)) return { ...rec, id, tier: "plus", expire: "LIFETIME" };
   if (rec.expire && rec.tier !== "free" && rec.expire !== "LIFETIME") {
     const expTime = Date.parse(rec.expire);
     if (!Number.isNaN(expTime) && Date.now() > expTime) {
@@ -373,11 +362,15 @@ function resolveUserRecord(uid) {
   return rec;
 }
 
-function deleteUserData(uid) {
+async function deleteUserData(uid) {
   const id = resolveCanonicalUserId(uid) || String(uid);
   const rec = usersDb[id];
   const oidcSub = rec && rec.oidc_sub ? String(rec.oidc_sub) : null;
   const existed = Boolean(usersDb[id] || usageDb[id]);
+  const idsToDelete = [id];
+  if (oidcSub) idsToDelete.push(oidcSub);
+  if (String(id) === OWNER_ID) return false;
+  if (zernioCredentialsCollection) await zernioCredentialsCollection.deleteMany({ userId: { $in: idsToDelete } });
   delete usersDb[id];
   delete usageDb[id];
   if (oidcSub) {
@@ -450,16 +443,22 @@ function signSession(payload) {
   return `${data}.${sig}`;
 }
 
+function safeEqualText(a, b) {
+  const left = Buffer.from(String(a || ""));
+  const right = Buffer.from(String(b || ""));
+  return left.length === right.length && crypto.timingSafeEqual(left, right);
+}
+
 function verifySession(token) {
   if (!token || typeof token !== "string" || !token.includes(".")) return null;
   const [data, sig] = token.split(".");
   const expected = crypto.createHmac("sha256", SESSION_SECRET).update(data).digest("base64url");
-  if (sig !== expected) return null;
+  if (!safeEqualText(sig, expected)) return null;
   try {
-    return JSON.parse(Buffer.from(data, "base64url").toString("utf8"));
-  } catch {
-    return null;
-  }
+    const payload = JSON.parse(Buffer.from(data, "base64url").toString("utf8"));
+    if (!payload || !Number.isFinite(payload.exp) || payload.exp <= Math.floor(Date.now() / 1000)) return null;
+    return payload;
+  } catch { return null; }
 }
 
 function parseCookies(cookieHeader) {
@@ -470,27 +469,35 @@ function parseCookies(cookieHeader) {
     if (idx > -1) {
       const key = pair.slice(0, idx).trim();
       const val = pair.slice(idx + 1).trim();
-      list[key] = decodeURIComponent(val);
+      try { list[key] = decodeURIComponent(val); } catch { list[key] = val; }
     }
   });
   return list;
 }
 
 app.set("trust proxy", 1);
-app.use(express.json());
+
+function originAllowed(value) {
+  const origin = String(value || "").replace(/\/+$/, "");
+  return Boolean(origin) && ALLOWED_ORIGINS.has(origin);
+}
 
 app.use((req, res, next) => {
   const origin = String(req.headers.origin || "").replace(/\/+$/, "");
   const allowed = !origin || ALLOWED_ORIGINS.has(origin);
   if (!allowed) return res.status(403).json({ ok: false, error: "Origin not allowed" });
-  res.setHeader("Access-Control-Allow-Origin", origin || PRIMARY_ORIGIN);
+  if (origin) {
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Access-Control-Allow-Credentials", "true");
+  }
   res.setHeader("Vary", "Origin");
-  res.setHeader("Access-Control-Allow-Credentials", "true");
-  res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,OPTIONS");
+  res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization,Cache-Control,X-Zernio-Title,X-Zernio-Hashtags,X-Zernio-Filename,X-Zernio-Account-Id");
   if (req.method === "OPTIONS") return res.sendStatus(204);
   next();
 });
+
+app.use(express.json({ limit: "2mb" }));
 
 app.use((req, _res, next) => {
   const header = req.headers.authorization || "";
@@ -499,12 +506,17 @@ app.use((req, _res, next) => {
   const cookieToken = cookies.y2z_session;
   const session = verifySession(bearer || cookieToken);
   req.userId = session && session.id ? resolveCanonicalUserId(session.id) : null;
+  const mutating = ["POST", "PUT", "PATCH", "DELETE"].includes(req.method);
+  if (mutating && cookieToken && !bearer && !originAllowed(req.headers.origin)) {
+    return res.status(403).json({ ok: false, error: "A valid Origin or Bearer token is required." });
+  }
   next();
 });
 
 let bot = null;
 if (BOT_TOKEN) {
   bot = new TelegramBot(BOT_TOKEN, { polling: true });
+  bot.on("polling_error", (err) => console.error("Telegram polling error:", err.message));
 }
 
 const AVATAR_SYNC_TTL = 15 * 60 * 1000;
@@ -547,7 +559,8 @@ async function syncTelegramProfilePhoto(uid, fallbackPhotoUrl = null, force = fa
   }
 
   if (updated && usersDb[id]) {
-    usersDb[id] = rec;
+    const stored = getStoredUserRecord(id);
+    usersDb[id] = { ...stored, ...rec, id, tier: stored.tier, expire: stored.expire };
     scheduleSaveUsers();
   }
   return rec;
@@ -556,6 +569,9 @@ async function syncTelegramProfilePhoto(uid, fallbackPhotoUrl = null, force = fa
 function verifyLegacyTelegramHash(data) {
   if (!BOT_TOKEN || !data || !data.hash) return false;
   const { hash, ...rest } = data;
+  const authDate = Number(rest.auth_date);
+  if (!Number.isInteger(authDate) || authDate <= 0 || authDate > Math.floor(Date.now() / 1000) + 60 || Math.floor(Date.now() / 1000) - authDate > 900) return false;
+  if (Object.values(rest).some((value) => !["string", "number", "boolean"].includes(typeof value))) return false;
   const checkString = Object.keys(rest)
     .filter((k) => rest[k] !== undefined && rest[k] !== null && rest[k] !== "")
     .sort()
@@ -563,17 +579,21 @@ function verifyLegacyTelegramHash(data) {
     .join("\n");
   const secretKey = crypto.createHash("sha256").update(BOT_TOKEN).digest();
   const computed = crypto.createHmac("sha256", secretKey).update(checkString).digest("hex");
-  return computed === hash;
+  return safeEqualText(computed, hash);
 }
 
-function decodeJwtPayload(jwt) {
+let telegramJwks = null;
+async function verifyTelegramIdToken(token) {
+  if (!token || !CLIENT_ID) return null;
   try {
-    const parts = String(jwt || "").split(".");
-    if (parts.length < 2) return null;
-    return JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
-  } catch {
-    return null;
-  }
+    const { createRemoteJWKSet, jwtVerify } = await import("jose");
+    if (!telegramJwks) telegramJwks = createRemoteJWKSet(new URL("https://oauth.telegram.org/.well-known/jwks.json"));
+    const { payload } = await jwtVerify(String(token), telegramJwks, {
+      issuer: "https://oauth.telegram.org",
+      audience: CLIENT_ID
+    });
+    return payload;
+  } catch { return null; }
 }
 
 function extractTgUserFromClaims(claims) {
@@ -635,7 +655,8 @@ function zernioError(data, fallback) {
 async function zernioRequest(apiKey, pathname, options = {}) {
   const response = await fetch(`${ZERNIO_API_BASE}${pathname}`, {
     ...options,
-    headers: { Authorization: `Bearer ${apiKey}`, ...(options.headers || {}) }
+    headers: { Authorization: `Bearer ${apiKey}`, ...(options.headers || {}) },
+    signal: options.signal || AbortSignal.timeout(15000)
   });
   const text = await response.text();
   let data = null;
@@ -749,91 +770,50 @@ app.put("/api/zernio/config", async (req, res) => {
   }
 });
 
-app.post("/api/zernio/post", express.raw({ type: /^video\//, limit: "500mb" }), async (req, res) => {
+async function receiveVideoToTemp(req, maxBytes) {
+  const length = Number(req.headers["content-length"] || 0);
+  if (length > maxBytes) { const err = new Error("Video exceeds your tier size limit."); err.status = 413; throw err; }
+  const filePath = path.join(os.tmpdir(), `y2z-upload-${crypto.randomUUID()}.mp4`);
+  let total = 0;
+  const limiter = new (require("stream").Transform)({
+    transform(chunk, _enc, cb) { total += chunk.length; if (total > maxBytes) { const e = new Error("Video exceeds your tier size limit."); e.status = 413; cb(e); } else cb(null, chunk); }
+  });
+  try { await pipeline(req, limiter, fs.createWriteStream(filePath, { flags: "wx", mode: 0o600 })); return { filePath, size: total }; }
+  catch (err) { try { fs.rmSync(filePath, { force: true }); } catch {} throw err; }
+}
+
+app.post("/api/zernio/post", async (req, res) => {
   if (!req.userId) return res.status(401).json({ ok: false, error: "Not logged in." });
-  if (!Buffer.isBuffer(req.body) || req.body.length === 0) return res.status(400).json({ ok: false, error: "Optimized video body is empty." });
+  const tierCfg = TIER_CONFIG[resolveUserRecord(req.userId).tier] || TIER_CONFIG.free;
+  let temp = null;
   try {
+    const maxBytes = tierCfg.tierMB * 1024 * 1024;
+    temp = await receiveVideoToTemp(req, maxBytes);
     const record = await getZernioCredential(req.userId);
     if (!record?.apiKeyCiphertext) return res.status(400).json({ ok: false, error: "Save your Zernio API key first." });
     const apiKey = decryptSecret(record.apiKeyCiphertext);
     const contentType = String(req.headers["content-type"] || "video/mp4").split(";")[0];
-    const filename = String(req.headers["x-zernio-filename"] || "optimized-video.mp4").replace(/[^a-zA-Z0-9._-]/g, "-").slice(0, 120) || "optimized-video.mp4";
-    const title = String(req.headers["x-zernio-title"] || "").trim();
-    const hashtags = String(req.headers["x-zernio-hashtags"] || "").trim();
+    if (!/^video\/(mp4|quicktime|x-msvideo|webm)$/.test(contentType)) return res.status(415).json({ ok: false, error: "Unsupported video type." });
+    const decodeHeader = (value) => { try { return decodeURIComponent(String(value || "")); } catch { return ""; } };
+    const filename = decodeHeader(req.headers["x-zernio-filename"] || "optimized-video.mp4").replace(/[^a-zA-Z0-9._-]/g, "-").slice(0, 120) || "optimized-video.mp4";
+    const title = decodeHeader(req.headers["x-zernio-title"]).trim();
+    const hashtags = decodeHeader(req.headers["x-zernio-hashtags"]).trim();
     const content = [title, hashtags].filter(Boolean).join("\n").slice(0, 2200);
     if (!content) return res.status(400).json({ ok: false, error: "Post title or caption is required." });
-
     let accountId = String(req.headers["x-zernio-account-id"] || record.accountId || "").trim();
-    if (!accountId) {
-      const accounts = await zernioRequest(apiKey, "/v1/accounts", { method: "GET" });
-      const account = firstTikTokAccount(accounts);
-      accountId = String(account?.id || account?._id || account?.accountId || "").trim();
-    }
-    if (!accountId) return res.status(400).json({ ok: false, error: "No TikTok account found in Zernio. Connect TikTok in Zernio first or enter its account ID." });
-
-    const presign = await zernioRequest(apiKey, "/v1/media/presign", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ filename, contentType, size: req.body.length })
-    });
+    if (!accountId) { const accounts = await zernioRequest(apiKey, "/v1/accounts", { method: "GET" }); const account = firstTikTokAccount(accounts); accountId = String(account?.id || account?._id || account?.accountId || "").trim(); }
+    if (!accountId) return res.status(400).json({ ok: false, error: "No TikTok account found in Zernio." });
+    const presign = await zernioRequest(apiKey, "/v1/media/presign", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ filename, contentType, size: temp.size }) });
     if (!presign.uploadUrl || !presign.publicUrl) throw new Error("Zernio did not return a media upload URL.");
-    const uploadRes = await fetch(presign.uploadUrl, { method: "PUT", headers: { "Content-Type": contentType }, body: req.body });
+    const uploadUrl = new URL(presign.uploadUrl);
+    if (!/^https?:$/.test(uploadUrl.protocol) || !["zernio.com", "s3.amazonaws.com"].some((h) => uploadUrl.hostname === h || uploadUrl.hostname.endsWith(`.${h}`))) throw new Error("Zernio returned an unsafe upload URL.");
+    const uploadRes = await fetch(uploadUrl, { method: "PUT", headers: { "Content-Type": contentType }, body: fs.createReadStream(temp.filePath), duplex: "half", signal: AbortSignal.timeout(120000) });
     if (!uploadRes.ok) throw new Error(`Zernio media upload failed (${uploadRes.status}).`);
-
-    const created = await zernioRequest(apiKey, "/v1/posts", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "Idempotency-Key": crypto.randomUUID() },
-      body: JSON.stringify({
-        content,
-        mediaItems: [{ type: "video", url: presign.publicUrl }],
-        platforms: [{ platform: "tiktok", accountId }],
-        tiktokSettings: {
-          privacy_level: "PUBLIC_TO_EVERYONE",
-          allow_comment: true,
-          allow_duet: true,
-          allow_stitch: true,
-          content_preview_confirmed: true,
-          express_consent_given: true
-        },
-        publishNow: true
-      })
-    });
+    const created = await zernioRequest(apiKey, "/v1/posts", { method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": crypto.randomUUID() }, body: JSON.stringify({ content, mediaItems: [{ type: "video", url: presign.publicUrl }], platforms: [{ platform: "tiktok", accountId }], tiktokSettings: { privacy_level: "PUBLIC_TO_EVERYONE", allow_comment: true, allow_duet: true, allow_stitch: true, content_preview_confirmed: true, express_consent_given: true }, publishNow: true }) });
     return res.status(201).json({ ok: true, message: created.message || "TikTok post submitted successfully.", post: created.post || created.data || created });
-  } catch (err) {
-    console.error("TikTok publishing failed:", err.message);
-    const status = Number(err.status) >= 400 && Number(err.status) < 500 ? 502 : 500;
-    return res.status(status).json({ ok: false, error: "Could not submit this post. Please check your account and try again." });
-  }
+  } catch (err) { const status = Number(err.status) || (err.name === "AbortError" ? 504 : 500); console.error("TikTok post failed:", err.message); return res.status(status).json({ ok: false, error: status === 413 ? err.message : "TikTok publishing failed. Please try again later." }); }
+  finally { if (temp?.filePath) try { fs.rmSync(temp.filePath, { force: true }); } catch {} }
 });
-
-// ── TikTok Analytics Proxy Endpoints ──
-function normalizeTikTokVideo(data) {
-  const d = data || {};
-  const author = d.author || {};
-  const duration = Number(d.duration || 0);
-  const size = Number(d.hd_size || d.size || 0);
-  const bitrate = duration > 0 && size > 0 ? `${((size * 8) / duration / 1000000).toFixed(2)} Mbps` : "Adaptive VBR";
-  const title = String(d.title || "No caption");
-  const hashtags = Array.from(new Set(title.match(/#[\p{L}\p{N}_]+/gu) || [])).slice(0, 10);
-  return {
-    authorName: author.nickname || "TikTok Creator",
-    handle: author.unique_id ? `@${author.unique_id}` : "@creator",
-    avatar: author.avatar || d.cover || "",
-    verified: Boolean(author.verified),
-    isPrivate: false,
-    duration: duration > 0 ? `${Math.floor(duration / 60)}:${String(Math.floor(duration % 60)).padStart(2, "0")}` : "0:00",
-    uploadedAt: d.create_time ? new Date(Number(d.create_time) * 1000).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" }) : "Recent",
-    title: title.replace(/#[\p{L}\p{N}_]+/gu, "").trim() || "TikTok Video",
-    hashtags,
-    views: Number(d.play_count || 0), likes: Number(d.digg_count || 0), comments: Number(d.comment_count || 0), shares: Number(d.share_count || 0),
-    resolution: d.hdplay || size > 3500000 ? "1080×1920 (HD)" : "576×1024 (SD)",
-    fps: bitrate !== "Adaptive VBR" && parseFloat(bitrate) >= 6.5 ? "60 FPS" : "30–60 FPS",
-    engine: "TikTok CDN Stream", fileSize: size > 1048576 ? `${(size / 1048576).toFixed(1)} MB` : "AUTO",
-    codec: "H.264 / HEVC", region: String(d.region || "GLOBAL").toUpperCase(),
-    shadowBan: Number(d.play_count || 0) > 0 ? "Clean · Indexed" : "Low Reach / Pending",
-    status: "Active · Public", bitrate
-  };
-}
 
 app.get("/api/tiktok/analyze", async (req, res) => {
   const rawUrl = String(req.query.url || "").trim();
@@ -912,13 +892,17 @@ app.get("/api/avatar/:uid", async (req, res) => {
       return res.status(404).json({ ok: false });
     }
 
-    const imgRes = await fetch(fileUrl);
-    if (!imgRes.ok) {
-      return res.status(404).json({ ok: false });
-    }
-
-    const contentType = imgRes.headers.get("content-type") || "image/jpeg";
+    const parsed = new URL(fileUrl);
+    const host = parsed.hostname.toLowerCase();
+    const telegramHost = host === "t.me" || host === "telegram.org" || host.endsWith(".telegram.org") || host === "telesco.pe" || host.endsWith(".telesco.pe");
+    if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.port || !telegramHost) return res.status(400).json({ ok: false });
+    const imgRes = await fetch(parsed, { redirect: "error", signal: AbortSignal.timeout(5000) });
+    if (!imgRes.ok) return res.status(404).json({ ok: false });
+    const contentType = imgRes.headers.get("content-type") || "";
+    const length = Number(imgRes.headers.get("content-length") || 0);
+    if (!contentType.startsWith("image/") || length > 5 * 1024 * 1024) return res.status(415).json({ ok: false });
     const buf = Buffer.from(await imgRes.arrayBuffer());
+    if (buf.length > 5 * 1024 * 1024) return res.status(413).json({ ok: false });
     res.setHeader("Content-Type", contentType);
     res.setHeader("Cache-Control", "public, max-age=3600");
     return res.send(buf);
@@ -971,11 +955,17 @@ app.post("/api/auth/telegram", async (req, res) => {
     let tgUser = null;
 
     if (body.id_token) {
-      const claims = decodeJwtPayload(body.id_token);
+      const claims = await verifyTelegramIdToken(body.id_token);
       tgUser = extractTgUserFromClaims(claims);
+      if (!tgUser) return res.status(401).json({ ok: false, error: "Invalid Telegram OIDC token." });
     } else if (body.code) {
-      const cid = CLIENT_ID || (BOT_TOKEN ? BOT_TOKEN.split(":")[0] : "");
-      const basicAuth = Buffer.from(`${cid}:${BOT_TOKEN}`).toString("base64");
+      const cid = CLIENT_ID;
+      if (!cid || !CLIENT_SECRET) return res.status(503).json({ ok: false, error: "Telegram OIDC is not configured." });
+      const redirectUri = String(body.redirect_uri || "");
+      const normalizedRedirect = normalizeRedirectUri(redirectUri);
+      const allowedRedirects = new Set(Array.from(ALLOWED_REDIRECT_URIS, normalizeRedirectUri));
+      if (!allowedRedirects.has(normalizedRedirect)) return res.status(400).json({ ok: false, error: "Invalid redirect URI." });
+      const basicAuth = Buffer.from(`${cid}:${CLIENT_SECRET}`).toString("base64");
       const tokenRes = await fetch("https://oauth.telegram.org/token", {
         method: "POST",
         headers: {
@@ -985,11 +975,12 @@ app.post("/api/auth/telegram", async (req, res) => {
         body: new URLSearchParams({
           grant_type: "authorization_code",
           code: String(body.code),
-          redirect_uri: String(body.redirect_uri || `${PRIMARY_ORIGIN}/engine/`)
+          redirect_uri: normalizedRedirect,
+          ...(body.code_verifier ? { code_verifier: String(body.code_verifier) } : {})
         })
       });
       const tokenJson = await tokenRes.json();
-      const claims = decodeJwtPayload(tokenJson.id_token);
+      const claims = await verifyTelegramIdToken(tokenJson.id_token);
       tgUser = extractTgUserFromClaims(claims);
       if (!tgUser) {
         return res.status(401).json({ ok: false, error: "Telegram OIDC token exchange failed." });
@@ -1006,22 +997,13 @@ app.post("/api/auth/telegram", async (req, res) => {
         display_name: [body.first_name, body.last_name].filter(Boolean).join(" ").trim() || "Telegram User",
         photo_url: body.photo_url || null
       };
-    } else if (body.user && body.user.id) {
-      const username = body.user.username || "";
-      tgUser = {
-        id: resolveCanonicalUserId(String(body.user.id), username),
-        oidc_sub: null,
-        username,
-        display_name: [body.user.first_name, body.user.last_name].filter(Boolean).join(" ").trim() || "Telegram User",
-        photo_url: body.user.photo_url || null
-      };
     }
 
     if (!tgUser || !tgUser.id) {
       return res.status(400).json({ ok: false, error: "Unsupported Telegram auth payload." });
     }
 
-    const existing = resolveUserRecord(tgUser.id);
+    const existing = getStoredUserRecord(tgUser.id);
     const updated = {
       ...existing,
       id: tgUser.id,
@@ -1034,7 +1016,7 @@ app.post("/api/auth/telegram", async (req, res) => {
     scheduleSaveUsers();
 
     const synced = await syncTelegramProfilePhoto(tgUser.id, tgUser.photo_url, true);
-    const sessionToken = signSession({ id: synced.id, ts: Date.now() });
+    const sessionToken = signSession({ id: synced.id, ts: Date.now(), exp: Math.floor(Date.now() / 1000) + 30 * 24 * 60 * 60 });
 
     res.setHeader(
       "Set-Cookie",
@@ -1066,15 +1048,40 @@ app.post("/api/auth/telegram", async (req, res) => {
     });
   } catch (err) {
     console.error("Auth error:", err);
-    res.status(500).json({ ok: false, error: err.message || "Authentication failed." });
+    res.status(500).json({ ok: false, error: "Authentication failed." });
   }
+});
+
+function reserveDailyQuota(id) {
+  const rec = resolveUserRecord(id); const cfg = TIER_CONFIG[rec.tier] || TIER_CONFIG.free;
+  if (cfg.dailyLimit === null) return true;
+  const date = todayUTC(); const used = usageDb[id]?.date === date ? Number(usageDb[id].count || 0) : 0;
+  const pending = pendingQuota.get(id)?.date === date ? Number(pendingQuota.get(id).count || 0) : 0;
+  if (used + pending >= cfg.dailyLimit) return false;
+  pendingQuota.set(id, { date, count: pending + 1, expires: Date.now() + 10 * 60 * 1000 }); return true;
+}
+
+app.get("/api/engine-ticket", (req, res) => {
+  if (!req.userId) return res.status(401).json({ ok: false, error: "Not logged in." });
+  if (!VIDEO_ENGINE_SECRET || VIDEO_ENGINE_SECRET.length < 32) return res.status(503).json({ ok: false, error: "Video engine authentication is not configured." });
+  const rec = resolveUserRecord(req.userId);
+  const cfg = TIER_CONFIG[rec.tier] || TIER_CONFIG.free;
+  if (!reserveDailyQuota(String(req.userId))) return res.status(429).json({ ok: false, error: "Daily optimization quota exhausted." });
+  const payload = { uid: String(req.userId), tier: cfg.tier, max_bytes: cfg.tierMB * 1024 * 1024, allowed_modes: cfg.tierFPS >= 120 ? ["original", "ffmpeg"] : ["original"], exp: Math.floor(Date.now() / 1000) + 300, nonce: crypto.randomBytes(12).toString("base64url") };
+  const encoded = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  const signature = crypto.createHmac("sha256", VIDEO_ENGINE_SECRET).update(encoded).digest("base64url");
+  res.json({ ok: true, ticket: `${encoded}.${signature}`, expiresAt: payload.exp });
 });
 
 app.post("/api/record-usage", (req, res) => {
   if (!req.userId) return res.status(401).json({ ok: false, error: "Not logged in" });
-  const id = req.userId;
+  const id = String(req.userId);
   const date = todayUTC();
+  const rec = resolveUserRecord(id); const cfg = TIER_CONFIG[rec.tier] || TIER_CONFIG.free;
   const prev = usageDb[id] || { date, count: 0, total: 0 };
+  const pending = pendingQuota.get(id);
+  if (cfg.dailyLimit !== null && (prev.date === date ? Number(prev.count || 0) : 0) >= cfg.dailyLimit && !(pending && pending.date === date && pending.count > 0)) return res.status(429).json({ ok: false, error: "Daily optimization quota exhausted." });
+  if (pending && pending.date === date) { pending.count -= 1; if (pending.count <= 0) pendingQuota.delete(id); }
   const todayCount = prev.date === date ? Number(prev.count || 0) + 1 : 1;
   const totalCount = Number(prev.total || 0) + 1;
 
@@ -1248,8 +1255,8 @@ if (bot) {
           `👋 Welcome <b>${safeName}</b>!\n\n` +
           `Your ID: <code>${uid}</code>\n` +
           `Current Plan: <b>${safeTier}</b>\n\n` +
-          `• <b>Plus (1 Month)</b>: 3,000 MMK (250MB, 1440p, 10/day)\n` +
-          `• <b>Pro (3 Months)</b>: 5,000 MMK (500MB, 4K, 120 FPS Pro, Unlimited + Software Access)\n\n` +
+          `• <b>Plus (1 Month)</b>: 3,000 MMK (250MB, 1080p, 10/day)\n` +
+          `• <b>Pro (3 Months)</b>: 5,000 MMK (500MB, 1080p, 120 FPS Pro, Unlimited + Software Access)\n\n` +
           `Plan ဝယ်ယူရန် Website မှ Buy ခလုတ်ကို နှိပ်ပါ သို့မဟုတ် ငွေလွှဲ Screenshot ပို့ပေးပါ။`,
           {
             parse_mode: "HTML",
@@ -1259,7 +1266,7 @@ if (bot) {
                   { text: "⭐ Buy Plus (3,000 MMK)", callback_data: "select_plus" },
                   { text: "💎 Buy Pro (5,000 MMK)", callback_data: "select_pro" }
                 ],
-                [{ text: "🌐 Open TikTok Optimizer", url: `${ALLOWED_ORIGIN}/engine/` }]
+                [{ text: "🌐 Open TikTok Optimizer", url: `${PRIMARY_ORIGIN}/engine/` }]
               ]
             }
           }
@@ -1275,7 +1282,7 @@ if (bot) {
       const delMatch = text.match(/^\/(?:del|delete)\s+(\d+)$/i);
       if (delMatch && uid === OWNER_ID) {
         const targetId = delMatch[1];
-        const removed = deleteUserData(targetId);
+        const removed = await deleteUserData(targetId);
         if (removed) {
           await sendCleanMessage(chatId, `🗑 User <code>${targetId}</code> ၏ Account နှင့် Data အားလုံးကို အပြီးတိုင် ဖျက်လိုက်ပါပြီ။`, { parse_mode: "HTML" });
         } else {
@@ -1356,7 +1363,7 @@ if (bot) {
         await sendCleanMessage(chatId, `🔄 User <code>${targetId}</code> usage counter reset to 0.`, { parse_mode: "HTML" });
       } else if (data.startsWith("adm_del_")) {
         const targetId = data.replace("adm_del_", "");
-        deleteUserData(targetId);
+        await deleteUserData(targetId);
         await bot.answerCallbackQuery(query.id, { text: "User & Data Deleted!", show_alert: true });
         await sendCleanMessage(chatId, `🗑 User <code>${targetId}</code> ၏ Account နှင့် Data အားလုံးကို ဖျက်လိုက်ပါပြီ။`, { parse_mode: "HTML" });
       } else if (data.startsWith("adm_rej_")) {
@@ -1367,6 +1374,12 @@ if (bot) {
       }
     });
   });
+}
+
+async function flushPersistence() {
+  if (usersWriteTimer) { clearTimeout(usersWriteTimer); usersWriteTimer = null; if (usersCollection) queuePersistence(usersCollection, snapshotObject(usersDb)); }
+  if (usageWriteTimer) { clearTimeout(usageWriteTimer); usageWriteTimer = null; if (usageCollection) queuePersistence(usageCollection, snapshotObject(usageDb)); }
+  await persistenceQueue;
 }
 
 async function startServer() {
@@ -1382,4 +1395,6 @@ async function startServer() {
   }
 }
 
+process.once("SIGTERM", async () => { try { await flushPersistence(); if (bot) await bot.stopPolling(); if (mongoClient) await mongoClient.close(); } finally { process.exit(0); } });
+process.once("SIGINT", async () => { try { await flushPersistence(); if (bot) await bot.stopPolling(); if (mongoClient) await mongoClient.close(); } finally { process.exit(0); } });
 void startServer();
