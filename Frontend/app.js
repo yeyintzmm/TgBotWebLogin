@@ -29,6 +29,7 @@ const h264Convert = $("#h264Convert");
 const h264LabelText = $("#h264LabelText");
 const modeInfoTitle = $("#localReencodePanel h2");
 const modeInfoList = $("#localReencodePanel ul");
+const profSettingsBtn = $("#prof-settings-btn");
 
 const scan = {
   size: $("#sv-size"),
@@ -53,9 +54,9 @@ const engVersion = $("#eng-version");
 const engUptime = $("#eng-uptime");
 const engLast = $("#eng-last");
 
-const ACCOUNT_HANDLE = "@yeyintz.aep";
+const ACCOUNT_HANDLE = "";
 const OWNER_TG_ID = "6010873017";
-const DEFAULT_LIMIT_MB = 150;
+const DEFAULT_LIMIT_MB = 90;
 const CLEANUP_INTERVAL_MS = 10 * 60 * 1000;
 const MAX_JOB_WAIT_MS = 12 * 60 * 1000;
 let limitMB = DEFAULT_LIMIT_MB;
@@ -70,12 +71,13 @@ let outputName = "";
 let abortCtrl = null;
 let progressTimer = null;
 let currentProgress = 0;
+let activeEngineHeaders = {};
 let running = false;
 let selectedEngineMode = "original";
 let botUsernameCache = "";
 
 const PATCH_LIMIT = { free: 3, plus: 10, pro: null };
-const TIER_MB_LIMIT = { free: 150, plus: 250, pro: 500 };
+const TIER_MB_LIMIT = { free: 90, plus: 250, pro: 500 };
 
 let currentUser = null;
 let loggedIn = false;
@@ -209,7 +211,7 @@ function baseName(name) {
 
 function outputNameFor(originalName = "video") {
   const base = baseName(originalName).replace(/[^a-z0-9._-]+/gi, "-").replace(/-+/g, "-").slice(0, 48) || "video";
-  const handle = ACCOUNT_HANDLE.replace(/^@/, "");
+  const handle = ACCOUNT_HANDLE.replace(/^@/, "") || "y2z";
   const tag = selectedEngineMode === "ffmpeg" ? "120FPS-PRO" : "60FPS-AI";
   return `${handle}-${base}-${tag}.mp4`;
 }
@@ -498,20 +500,30 @@ function renderUsage(u = {}) {
 
   if (usageCountEl) usageCountEl.textContent = String(used);
   if (usageAvatar) {
+    usageAvatar.replaceChildren();
     if (currentUser && currentUser.photo_url) {
-      usageAvatar.innerHTML = `<img src="${currentUser.photo_url}" alt="" />`;
+      try {
+        const avatarUrl = new URL(currentUser.photo_url, window.location.origin);
+        if (["http:", "https:"].includes(avatarUrl.protocol)) {
+          const img = document.createElement("img");
+          img.alt = "";
+          img.src = avatarUrl.href;
+          img.addEventListener("error", () => { usageAvatar.textContent = displayName.replace(/^@/, "").slice(0, 1).toUpperCase() || "?"; }, { once: true });
+          usageAvatar.appendChild(img);
+        } else throw new Error("Unsupported avatar URL");
+      } catch { usageAvatar.textContent = displayName.replace(/^@/, "").slice(0, 1).toUpperCase() || "?"; }
     } else {
       usageAvatar.textContent = currentUser ? displayName.replace(/^@/, "").slice(0, 1).toUpperCase() : "?";
     }
   }
   if (usageTierLabel) usageTierLabel.textContent = displayName;
   if (navUsage) {
-    if (limit === null) {
-      navUsage.innerHTML = `<b>Unlimited</b> · ${tierLabel.toUpperCase()}`;
-    } else {
-      const rem = remaining ?? Math.max(0, Number(limit) - used);
-      navUsage.innerHTML = `<b>${rem}</b>/${limit} · ${tierLabel.toUpperCase()}`;
-    }
+    navUsage.replaceChildren();
+    const strong = document.createElement("b");
+    const suffix = document.createTextNode(` · ${String(tierLabel).toUpperCase()}`);
+    if (limit === null) strong.textContent = "Unlimited";
+    else { const rem = remaining ?? Math.max(0, Number(limit) - used); strong.textContent = String(rem); navUsage.append(strong, document.createTextNode(`/${String(limit)}`)); }
+    navUsage.append(suffix);
   }
 }
 
@@ -707,7 +719,9 @@ function launchTelegramOIDC(clientId) {
     );
   } else {
     const redirectUri = encodeURIComponent(window.location.origin + window.location.pathname);
-    const state = Math.random().toString(36).slice(2);
+    const random = new Uint8Array(24);
+    crypto.getRandomValues(random);
+    const state = Array.from(random, (byte) => byte.toString(16).padStart(2, "0")).join("");
     sessionStorage.setItem("tg_oidc_state", state);
     window.location.href = `https://oauth.telegram.org/auth?client_id=${encodeURIComponent(clientId)}&redirect_uri=${redirectUri}&response_type=code&scope=openid%20profile&state=${state}`;
   }
@@ -717,9 +731,17 @@ async function checkOIDCRedirectCallback() {
   const params = new URLSearchParams(window.location.search);
   const code = params.get("code");
   if (!code) return;
+  const expectedState = sessionStorage.getItem("tg_oidc_state");
+  const receivedState = params.get("state");
+  sessionStorage.removeItem("tg_oidc_state");
+  if (!expectedState || !receivedState || expectedState.length !== receivedState.length || !crypto.subtle || receivedState !== expectedState) {
+    setEngineError("Telegram login could not be verified. Please try again.");
+    window.history.replaceState({}, document.title, window.location.pathname);
+    return;
+  }
   const redirectUri = window.location.origin + window.location.pathname;
   window.history.replaceState({}, document.title, window.location.pathname);
-  await onTelegramAuth({ code, redirect_uri: redirectUri });
+  await onTelegramAuth({ code, redirect_uri: redirectUri, state: receivedState });
 }
 
 async function handleTierButtonClick(e) {
@@ -934,7 +956,7 @@ function resolveOutputUrl(fileObj, engineUrl) {
   if (!fileObj) return null;
   if (fileObj.url && fileObj.url.startsWith("http")) return fileObj.url;
   if (fileObj.url) return `${engineUrl}${fileObj.url.startsWith("/") ? "" : "/"}${fileObj.url}`;
-  if (fileObj.path) return `${engineUrl}/gradio_api/file=${fileObj.path}`;
+  if (fileObj.path) return `${engineUrl}/gradio_api/file/${encodeURIComponent(fileObj.path)}`;
   return null;
 }
 
@@ -1001,12 +1023,14 @@ async function waitForEngineCompletion(eventId, mainSignal, engineUrl) {
       if (settled || mainSignal.aborted) return;
       try {
         const res = await fetch(`${engineUrl}/gradio_api/status/${eventId}?t=${Date.now()}`, {
-          headers: { "ngrok-skip-browser-warning": "true" },
+          headers: activeEngineHeaders,
           cache: "no-store",
           signal: mainSignal
         });
         if (!res.ok) {
-          if (res.status === 404) finishErr(new Error("Video processing was interrupted. Please try again."));
+          if (res.status === 401 || res.status === 403) finishErr(new Error("Your engine session expired. Please sign in again."));
+          else if (res.status === 404) finishErr(new Error("Video processing was interrupted. Please try again."));
+          else if (res.status >= 400) finishErr(new Error(`GPU server returned HTTP ${res.status}.`));
           return;
         }
         const job = await safeParseJson(res);
@@ -1027,7 +1051,7 @@ async function waitForEngineCompletion(eventId, mainSignal, engineUrl) {
     (async () => {
       try {
         const sseRes = await fetch(`${engineUrl}/gradio_api/call/enhance_video/${eventId}`, {
-          headers: { "ngrok-skip-browser-warning": "true" },
+          headers: activeEngineHeaders,
           signal: sseAbort.signal
         });
         if (!sseRes.ok || !sseRes.body) return;
@@ -1062,7 +1086,8 @@ async function waitForEngineCompletion(eventId, mainSignal, engineUrl) {
                 } catch {}
               }
               if (currentEvent === "complete") {
-                const parsed = JSON.parse(dataStr);
+                let parsed;
+                try { parsed = JSON.parse(dataStr); } catch { finishErr(new Error("GPU server returned invalid completion data.")); return; }
                 const fileObj = parsed && parsed[0];
                 const outUrl = resolveOutputUrl(fileObj, engineUrl);
                 if (outUrl) { finishOk(outUrl); return; }
@@ -1091,6 +1116,7 @@ async function optimize() {
   if (outputUrl) { URL.revokeObjectURL(outputUrl); outputUrl = null; outputCreatedAt = 0; }
 
   const engineUrl = getEngineUrl();
+  let engineTicket = "";
 
   running = true;
   window.__Y2Z_RUNNING__ = true;
@@ -1122,9 +1148,14 @@ async function optimize() {
   startProgressCreep(3, 35, "Connecting to GPU video engine…");
 
   try {
+    const ticketRes = await apiFetch("/api/engine-ticket", { cache: "no-store", signal: abortCtrl.signal });
+    const ticketData = await safeParseJson(ticketRes, "Video engine authentication is unavailable.");
+    engineTicket = String(ticketData.ticket || "");
+    if (!engineTicket) throw new Error("Video engine authentication is unavailable.");
+    activeEngineHeaders = { "ngrok-skip-browser-warning": "true", Authorization: `Bearer ${engineTicket}` };
     try {
       const pingRes = await fetch(`${engineUrl}/?ping=${Date.now()}`, {
-        headers: { "ngrok-skip-browser-warning": "true" },
+        headers: activeEngineHeaders,
         cache: "no-store",
         signal: abortCtrl.signal
       });
@@ -1143,7 +1174,7 @@ async function optimize() {
 
     const uploadRes = await fetch(`${engineUrl}/gradio_api/upload`, {
       method: "POST",
-      headers: { "ngrok-skip-browser-warning": "true" },
+      headers: activeEngineHeaders,
       body: formData,
       signal: abortCtrl.signal
     });
@@ -1158,7 +1189,7 @@ async function optimize() {
 
     const callRes = await fetch(`${engineUrl}/gradio_api/call/enhance_video`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", "ngrok-skip-browser-warning": "true" },
+      headers: { ...activeEngineHeaders, "Content-Type": "application/json" },
       body: JSON.stringify({
         data: [
           { path: remotePath, meta: { _type: "gradio.FileData" } },
@@ -1182,7 +1213,7 @@ async function optimize() {
     log("Fetching rendered MP4 from cloud GPU storage…");
 
     const videoRes = await fetch(outputFileUrl, {
-      headers: { "ngrok-skip-browser-warning": "true" },
+      headers: activeEngineHeaders,
       signal: abortCtrl.signal
     });
     if (!videoRes.ok) throw new Error(`Failed to fetch output video (${videoRes.status}).`);
@@ -1371,8 +1402,7 @@ async function postToTiktok(e) {
     const accountData = await accountRes.json().catch(() => ({}));
     if (!accountRes.ok) throw new Error(accountData.error || "Could not save the selected TikTok account.");
     const blob = await fetch(outputUrl).then((res) => { if (!res.ok) throw new Error("Optimized video is no longer available. Re-optimize it."); return res.blob(); });
-    const body = await blob.arrayBuffer();
-    const res = await apiFetch("/api/zernio/post", { method: "POST", headers: { "Content-Type": blob.type || "video/mp4", "X-Zernio-Title": title, "X-Zernio-Hashtags": hashtags, "X-Zernio-Filename": outputName || "optimized-video.mp4", ...(accountId ? { "X-Zernio-Account-Id": accountId } : {}) }, body });
+    const res = await apiFetch("/api/zernio/post", { method: "POST", headers: { "Content-Type": blob.type || "video/mp4", "X-Zernio-Title": encodeURIComponent(title), "X-Zernio-Hashtags": encodeURIComponent(hashtags), "X-Zernio-Filename": encodeURIComponent(outputName || "optimized-video.mp4"), ...(accountId ? { "X-Zernio-Account-Id": encodeURIComponent(accountId) } : {}) }, body: blob });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.ok) throw new Error(data.error || "Zernio could not publish this TikTok post.");
     setTtPostStatus(data.message || "TikTok post submitted successfully.", "ok");
@@ -1436,7 +1466,8 @@ if (ttAutoPostBtn) ttAutoPostBtn.addEventListener("click", () => void openTtPost
 if (ttPostForm) ttPostForm.addEventListener("submit", (e) => void postToTiktok(e));
 if (ttSaveApiKey) ttSaveApiKey.addEventListener("click", () => void saveTtApiKey());
 if (ttChangeApiKey) ttChangeApiKey.addEventListener("click", () => { showTtPane(false); setTtPostStatus("Enter a new key to replace the saved key."); });
-if (ttPostTitleInput && ttCaptionCount) ttPostTitleInput.addEventListener("input", () => { ttCaptionCount.textContent = String(ttPostTitleInput.value.length); });
+if (ttPostTitleInput && ttCaptionCount) ttPostTitleInput.addEventListener("input", () => { ttCaptionCount.textContent = String((ttPostTitleInput.value + " " + (ttPostHashtagsInput?.value || "")).length); });
+if (ttPostHashtagsInput && ttCaptionCount) ttPostHashtagsInput.addEventListener("input", () => { ttCaptionCount.textContent = String((ttPostTitleInput?.value || "") + " " + ttPostHashtagsInput.value).length; });
 if (ttSuggestHashtags) ttSuggestHashtags.addEventListener("click", () => {
   const text = String(ttPostTitleInput?.value || "").toLowerCase();
   const rules = [[/dance|edit|aep|transition/, ["#videoedit", "#edit", "#transition"]], [/game|gaming|gameplay/, ["#gaming", "#gameplay", "#gamer"]], [/food|cook|recipe/, ["#food", "#recipe", "#cooking"]], [/travel|trip|place/, ["#travel", "#travelvideo", "#explore"]], [/music|song|cover/, ["#music", "#cover", "#song"]], [/beauty|makeup|skin/, ["#beauty", "#makeup", "#tutorial"]]];
@@ -1464,7 +1495,6 @@ const profLoginCta = $("#prof-login-cta");
 const profUpgradeCta = $("#prof-upgrade-cta");
 const profRefreshBtn = $("#prof-refresh-btn");
 const profLogoutBtn = $("#prof-logout-btn");
-const profSettingsBtn = $("#prof-settings-btn");
 const profCopyIdBtn = $("#prof-copy-id");
 
 if (profLoginCta) profLoginCta.addEventListener("click", setupTelegramLogin);

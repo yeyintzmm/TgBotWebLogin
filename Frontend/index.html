@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" data-simple-ui="true">
+<html lang="en" data-simple-ui="false">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -102,7 +102,7 @@
           <div class="limit-track">
             <div id="limitFill" class="limit-fill" style="width: 0%"></div>
           </div>
-          <span id="limitText" class="limit-text">0.0 MB / 150 MB · 60 FPS</span>
+          <span id="limitText" class="limit-text">0.0 MB / 90 MB · 60 FPS</span>
         </div>
 
         <div id="scanView" class="scan-panel">
@@ -243,7 +243,7 @@
         <article class="howto-card glass-panel">
           <span class="step-num">STEP 03</span>
           <h3>Download Master MP4</h3>
-          <p>Click <b>Download Optimized Video</b> once finished. Temporary videos clear after 10 minutes.</p>
+          <p>Click <b>Download Optimized Video</b> once finished. Temporary videos clear after 30 minutes.</p>
         </article>
 
         <article class="howto-card glass-panel">
@@ -376,7 +376,7 @@
           <form id="btForm" class="tt-input-row" novalidate>
             <div class="tt-input-wrap">
               <label class="visually-hidden" for="btUsername">TikTok username</label>
-              <input type="text" id="btUsername" class="tt-input" placeholder="@yourusername" value="@yeyintz.aep" autocomplete="off" />
+              <input type="text" id="btUsername" class="tt-input" placeholder="@yourusername" value="" autocomplete="off" />
             </div>
             <button class="btn btn-run btn-tt-analyze" id="btCheckBtn" type="submit">Check</button>
           </form>
@@ -442,7 +442,7 @@
           <div class="profile-spec-grid">
             <div class="prof-spec-item">
               <span>MAX FILE SIZE</span>
-              <strong id="prof-max-size">150 MB</strong>
+              <strong id="prof-max-size">90 MB</strong>
             </div>
             <div class="prof-spec-item">
               <span>VIDEO FINISH</span>
@@ -485,7 +485,7 @@
           </div>
           <ul class="tier-list">
             <li>3 AI optimizations per day</li>
-            <li>Up to 150 MB per video</li>
+            <li>Up to 90 MB per video</li>
             <li>60 FPS quick clarity enhancement</li>
             <li>Clear, smooth video enhancement</li>
           </ul>
@@ -533,7 +533,7 @@
   </main>
 
   <!-- Zernio / TikTok Auto Post Modal -->
-  <dialog id="ttAutoPostModal" class="modal-box" aria-hidden="true">
+  <dialog id="ttAutoPostModal" class="modal-box">
     <div class="modal-inner glass-panel tt-post-modal">
       <div class="modal-head">
         <h3>TikTok Auto Post</h3>
@@ -580,7 +580,7 @@
   </dialog>
 
   <!-- Telegram Login Modal -->
-  <dialog id="telegramLoginModal" class="modal-box" aria-hidden="true">
+  <dialog id="telegramLoginModal" class="modal-box">
     <div class="modal-inner glass-panel">
       <div class="modal-head">
         <h3>Login with Telegram</h3>

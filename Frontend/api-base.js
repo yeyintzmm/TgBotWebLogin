@@ -8,5 +8,5 @@ export function apiUrl(path) {
 }
 
 export function apiFetch(path, options = {}) {
-  return fetch(apiUrl(path), { credentials: "include", ...options });
+  return fetch(apiUrl(path), { ...options, credentials: options.credentials ?? "include" });
 }

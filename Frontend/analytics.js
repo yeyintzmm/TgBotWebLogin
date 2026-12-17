@@ -320,26 +320,30 @@ function setupBestTimesAnalyzer() {
     }
 
     if (errorEl) { errorEl.classList.remove("show"); errorEl.textContent = ""; }
-    if (resultEl) { resultEl.style.display = "none"; resultEl.innerHTML = ""; }
+    if (resultEl) { resultEl.style.display = "none"; resultEl.replaceChildren(); }
     if (loadingEl) loadingEl.classList.add("show");
     if (checkBtn) checkBtn.disabled = true;
 
     try {
       const { handle, sampleSize, windows } = await fetchBestUploadTimes(rawUser);
       if (resultEl) {
-        const header = `<div class="an-note">Analyzed ${sampleSize} recent posts for <b>${handle}</b> (Local Timezone)</div>`;
-        const rows = windows.map((w, idx) => `
-          <div class="best-time-row">
-            <div class="best-time-head">
-              <strong>#${idx + 1} · ${w.windowLabel}</strong>
-              <span>Avg ${formatCompact(w.avgViews)} views · ${w.avgEngagement}% eng</span>
-            </div>
-            <div class="best-time-bar">
-              <div class="best-time-fill" style="width: ${w.scorePct}%"></div>
-            </div>
-          </div>
-        `).join("");
-        resultEl.innerHTML = header + rows;
+        resultEl.replaceChildren();
+        const header = document.createElement("div");
+        header.className = "an-note";
+        header.append("Analyzed ", document.createTextNode(String(sampleSize)), " recent posts for ");
+        const handleEl = document.createElement("b"); handleEl.textContent = String(handle); header.append(handleEl, " (Local Timezone)");
+        resultEl.appendChild(header);
+        windows.forEach((w, idx) => {
+          const row = document.createElement("div"); row.className = "best-time-row";
+          const head = document.createElement("div"); head.className = "best-time-head";
+          const strong = document.createElement("strong"); strong.textContent = `#${idx + 1} · ${String(w.windowLabel || "")}`;
+          const span = document.createElement("span"); span.textContent = `Avg ${formatCompact(w.avgViews)} views · ${String(w.avgEngagement)}% eng`;
+          head.append(strong, span);
+          const bar = document.createElement("div"); bar.className = "best-time-bar";
+          const fill = document.createElement("div"); fill.className = "best-time-fill";
+          const score = Math.max(0, Math.min(100, Math.round(Number(w.scorePct) || 0))); fill.style.width = `${score}%`;
+          bar.appendChild(fill); row.append(head, bar); resultEl.appendChild(row);
+        });
         resultEl.style.display = "block";
       }
     } catch (err) {
