@@ -53,9 +53,10 @@ const KPAY_NUMBER = String(process.env.KPAY_NUMBER || "09xxxxxxxxx").trim();
 const KPAY_NAME = String(process.env.KPAY_NAME || "Ye Yint").trim();
 
 const PRO_USER_IDS = new Set((process.env.PRO_USER_IDS || "").split(",").map((s) => s.trim()).filter(Boolean));
-const pendingQuota = new Map();
-
 const PLUS_USER_IDS = new Set((process.env.PLUS_USER_IDS || "").split(",").map((s) => s.trim()).filter(Boolean));
+
+const pendingQuota = new Map();
+const TICKET_TTL_MS = 5 * 60 * 1000; // Matches 300s engine-ticket expiration
 
 // ── MongoDB persistence; legacy JSON is read only for one-time migration ──
 const DB_DIR = path.join(__dirname, "db");
@@ -255,7 +256,7 @@ function todayUTC() {
 const TIER_CONFIG = {
   free: { tier: "free", tierLabel: "Free", tierMB: 90, tierRes: "1080p", tierFPS: 60, dailyLimit: 3 },
   plus: { tier: "plus", tierLabel: "Plus", tierMB: 250, tierRes: "1080p", tierFPS: 60, dailyLimit: 10 },
-  pro:  { tier: "pro",  tierLabel: "Pro",  tierMB: 500, tierRes: "1080p",    tierFPS: 120, dailyLimit: null }
+  pro:  { tier: "pro",  tierLabel: "Pro",  tierMB: 500, tierRes: "1080p", tierFPS: 120, dailyLimit: null }
 };
 
 const TIER_RANK = { free: 0, plus: 1, pro: 2 };
@@ -306,6 +307,7 @@ function mergeAccountRecords(primaryId, duplicateId) {
     delete usageDb[dId];
   }
 
+  pendingQuota.delete(dId);
   delete usersDb[dId];
   scheduleSaveUsers();
   scheduleSaveUsage();
@@ -319,7 +321,6 @@ function migrateDuplicateAccounts() {
   for (const lid of longIds) {
     const lRec = usersDb[lid];
     if (!lRec) continue;
-    const lUser = String(lRec.username || "").toLowerCase().replace(/^@/, "");
     let matchedRealId = realIds.find((rid) => usersDb[rid] && usersDb[rid].oidc_sub === lid);
     if (matchedRealId) {
       mergeAccountRecords(matchedRealId, lid);
@@ -348,7 +349,7 @@ function getStoredUserRecord(uid) {
 function resolveUserRecord(uid) {
   const id = resolveCanonicalUserId(uid) || String(uid);
   const rec = getStoredUserRecord(id);
-  if (PRO_USER_IDS.has(id)) return { ...rec, id, tier: "pro", expire: "LIFETIME" };
+  if (id === OWNER_ID || PRO_USER_IDS.has(id)) return { ...rec, id, tier: "pro", expire: "LIFETIME" };
   if (PLUS_USER_IDS.has(id)) return { ...rec, id, tier: "plus", expire: "LIFETIME" };
   if (rec.expire && rec.tier !== "free" && rec.expire !== "LIFETIME") {
     const expTime = Date.parse(rec.expire);
@@ -362,6 +363,40 @@ function resolveUserRecord(uid) {
   return rec;
 }
 
+function getActivePending(id, date = todayUTC()) {
+  const now = Date.now();
+  const raw = pendingQuota.get(id);
+  const list = Array.isArray(raw) ? raw : [];
+  const active = list.filter((entry) => entry && entry.date === date && entry.expires > now);
+  if (active.length) pendingQuota.set(id, active);
+  else pendingQuota.delete(id);
+  return active;
+}
+
+function reserveDailyQuota(id) {
+  const canonicalId = resolveCanonicalUserId(id) || String(id);
+  const rec = resolveUserRecord(canonicalId);
+  const cfg = TIER_CONFIG[rec.tier] || TIER_CONFIG.free;
+  if (cfg.dailyLimit === null) return true;
+  const date = todayUTC();
+  const used = usageDb[canonicalId]?.date === date ? Number(usageDb[canonicalId].count || 0) : 0;
+  const active = getActivePending(canonicalId, date);
+  if (used + active.length >= cfg.dailyLimit) return false;
+  active.push({ date, expires: Date.now() + TICKET_TTL_MS });
+  pendingQuota.set(canonicalId, active);
+  return true;
+}
+
+function consumePendingQuota(id, date = todayUTC()) {
+  const canonicalId = resolveCanonicalUserId(id) || String(id);
+  const active = getActivePending(canonicalId, date);
+  if (!active.length) return false;
+  active.shift();
+  if (active.length) pendingQuota.set(canonicalId, active);
+  else pendingQuota.delete(canonicalId);
+  return true;
+}
+
 async function deleteUserData(uid) {
   const id = resolveCanonicalUserId(uid) || String(uid);
   const rec = usersDb[id];
@@ -373,9 +408,11 @@ async function deleteUserData(uid) {
   if (zernioCredentialsCollection) await zernioCredentialsCollection.deleteMany({ userId: { $in: idsToDelete } });
   delete usersDb[id];
   delete usageDb[id];
+  pendingQuota.delete(id);
   if (oidcSub) {
     delete usersDb[oidcSub];
     delete usageDb[oidcSub];
+    pendingQuota.delete(oidcSub);
   }
   scheduleSaveUsers();
   scheduleSaveUsage();
@@ -385,6 +422,7 @@ async function deleteUserData(uid) {
 function resetUserUsage(uid) {
   const id = resolveCanonicalUserId(uid) || String(uid);
   delete usageDb[id];
+  pendingQuota.delete(id);
   scheduleSaveUsage();
 }
 
@@ -499,7 +537,7 @@ app.use((req, res, next) => {
 
 app.use(express.json({ limit: "2mb" }));
 
-app.use((req, _res, next) => {
+app.use((req, res, next) => {
   const header = req.headers.authorization || "";
   const bearer = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
   const cookies = parseCookies(req.headers.cookie);
@@ -1052,22 +1090,22 @@ app.post("/api/auth/telegram", async (req, res) => {
   }
 });
 
-function reserveDailyQuota(id) {
-  const rec = resolveUserRecord(id); const cfg = TIER_CONFIG[rec.tier] || TIER_CONFIG.free;
-  if (cfg.dailyLimit === null) return true;
-  const date = todayUTC(); const used = usageDb[id]?.date === date ? Number(usageDb[id].count || 0) : 0;
-  const pending = pendingQuota.get(id)?.date === date ? Number(pendingQuota.get(id).count || 0) : 0;
-  if (used + pending >= cfg.dailyLimit) return false;
-  pendingQuota.set(id, { date, count: pending + 1, expires: Date.now() + 10 * 60 * 1000 }); return true;
-}
-
 app.get("/api/engine-ticket", (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
   if (!req.userId) return res.status(401).json({ ok: false, error: "Not logged in." });
   if (!VIDEO_ENGINE_SECRET || VIDEO_ENGINE_SECRET.length < 32) return res.status(503).json({ ok: false, error: "Video engine authentication is not configured." });
-  const rec = resolveUserRecord(req.userId);
+  const id = resolveCanonicalUserId(req.userId) || String(req.userId);
+  const rec = resolveUserRecord(id);
   const cfg = TIER_CONFIG[rec.tier] || TIER_CONFIG.free;
-  if (!reserveDailyQuota(String(req.userId))) return res.status(429).json({ ok: false, error: "Daily optimization quota exhausted." });
-  const payload = { uid: String(req.userId), tier: cfg.tier, max_bytes: cfg.tierMB * 1024 * 1024, allowed_modes: cfg.tierFPS >= 120 ? ["original", "ffmpeg"] : ["original"], exp: Math.floor(Date.now() / 1000) + 300, nonce: crypto.randomBytes(12).toString("base64url") };
+  if (!reserveDailyQuota(id)) return res.status(429).json({ ok: false, error: "Daily optimization quota exhausted." });
+  const payload = {
+    uid: id,
+    tier: cfg.tier,
+    max_bytes: cfg.tierMB * 1024 * 1024,
+    allowed_modes: cfg.tierFPS >= 120 ? ["original", "ffmpeg"] : ["original"],
+    exp: Math.floor(Date.now() / 1000) + 300,
+    nonce: crypto.randomBytes(12).toString("base64url")
+  };
   const encoded = Buffer.from(JSON.stringify(payload)).toString("base64url");
   const signature = crypto.createHmac("sha256", VIDEO_ENGINE_SECRET).update(encoded).digest("base64url");
   res.json({ ok: true, ticket: `${encoded}.${signature}`, expiresAt: payload.exp });
@@ -1075,14 +1113,17 @@ app.get("/api/engine-ticket", (req, res) => {
 
 app.post("/api/record-usage", (req, res) => {
   if (!req.userId) return res.status(401).json({ ok: false, error: "Not logged in" });
-  const id = String(req.userId);
+  const id = resolveCanonicalUserId(req.userId) || String(req.userId);
   const date = todayUTC();
-  const rec = resolveUserRecord(id); const cfg = TIER_CONFIG[rec.tier] || TIER_CONFIG.free;
+  const rec = resolveUserRecord(id);
+  const cfg = TIER_CONFIG[rec.tier] || TIER_CONFIG.free;
   const prev = usageDb[id] || { date, count: 0, total: 0 };
-  const pending = pendingQuota.get(id);
-  if (cfg.dailyLimit !== null && (prev.date === date ? Number(prev.count || 0) : 0) >= cfg.dailyLimit && !(pending && pending.date === date && pending.count > 0)) return res.status(429).json({ ok: false, error: "Daily optimization quota exhausted." });
-  if (pending && pending.date === date) { pending.count -= 1; if (pending.count <= 0) pendingQuota.delete(id); }
-  const todayCount = prev.date === date ? Number(prev.count || 0) + 1 : 1;
+  const usedToday = prev.date === date ? Number(prev.count || 0) : 0;
+  const hadReservation = consumePendingQuota(id, date);
+  if (cfg.dailyLimit !== null && usedToday >= cfg.dailyLimit && !hadReservation) {
+    return res.status(429).json({ ok: false, error: "Daily optimization quota exhausted." });
+  }
+  const todayCount = usedToday + 1;
   const totalCount = Number(prev.total || 0) + 1;
 
   usageDb[id] = { date, count: todayCount, total: totalCount };
@@ -1312,6 +1353,7 @@ if (bot) {
   });
 
   bot.on("callback_query", (query) => {
+    if (!query || !query.message || !query.from) return;
     const data = query.data || "";
     const fromId = resolveCanonicalUserId(String(query.from.id), query.from.username || "");
     const chatId = query.message.chat.id;
