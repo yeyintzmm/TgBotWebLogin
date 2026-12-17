@@ -1,15 +1,15 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-simple-ui="true">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Y2Z Engine — Dual-GPU AI Video Upscaler & TikTok Analytics</title>
+  <title>Y2Z Engine v2.1 — Video Clarity & Frame-Rate Control</title>
   <link rel="icon" type="image/png" sizes="512x512" href="./assets/yeyintz-icon.png" />
   <link rel="apple-touch-icon" href="./assets/yeyintz-icon.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=4.1" />
+  <link rel="stylesheet" href="./styles.css?v=2.1" />
 </head>
 <body>
   <!-- Layer 0: Tight Dot-Matrix Grid + Auto Light Switch + Touch Ripple -->
@@ -49,13 +49,13 @@
         <div class="eyebrow-row">
           <span class="status-chip">
             <span id="eng-dot" class="dot"></span>
-            <span id="eng-text">ONLINE</span>
+            <span id="eng-text">READY</span>
           </span>
-          <span id="eng-version" class="meta-chip">Y2Z ENGINE v4.2 · GPU-AWARE</span>
+          <span id="eng-version" class="meta-chip">Y2Z ENGINE v2.1</span>
           <span id="hero-date" class="meta-chip">—</span>
         </div>
         <h1>Video Enhance &amp; <span class="grad-text">Frame-Rate Control</span></h1>
-        <p>GPU-aware FFmpeg processing with BT.709 color handling, faststart MP4 output, and TikTok-friendly bitrate settings.</p>
+        <p>Enhance video clarity and choose smooth 60 or 120 FPS output.</p>
       </div>
       <div class="hero-actions" id="hero-login"></div>
     </section>
@@ -65,18 +65,18 @@
       <div class="mode-grid" role="tablist" aria-label="Engine Processing Mode">
         <button type="button" class="eng-tab active" data-engine-mode="original" role="tab" aria-selected="true">
           <div class="eng-tab-top">
-            <span class="eng-title">Y2Z Original · 60 FPS</span>
-            <span class="badge-tag">AI UPSCALE</span>
+            <span class="eng-title">60 FPS · Fast &amp; Clear</span>
+            <span class="badge-tag">QUICK</span>
           </div>
-          <p class="eng-sub">Frame-rate normalization · BT.709 · 15 Mbps CBR</p>
+          <p class="eng-sub">Fast processing with clearer details</p>
         </button>
 
         <button type="button" class="eng-tab" data-engine-mode="ffmpeg" role="tab" aria-selected="false">
           <div class="eng-tab-top">
-            <span class="eng-title">Y2Z Pro · 120 FPS Flow</span>
-            <span class="badge-tag pro">ULTRA CRYSTAL</span>
+            <span class="eng-title">120 FPS · Extra Smooth</span>
+            <span class="badge-tag pro">SMOOTH</span>
           </div>
-          <p class="eng-sub">Optical-flow interpolation · 1080p ceiling · 22 Mbps CBR</p>
+          <p class="eng-sub">Smoother motion with enhanced clarity</p>
         </button>
       </div>
 
@@ -94,15 +94,15 @@
             </svg>
           </div>
           <h3>Drop your video here</h3>
-          <p>or click to browse · MP4 / MOV / M4V — H.264 or H.265 (HEVC), with audio</p>
-          <span class="drop-hint">Auto-detects Original H.264 / H.265 · BT.709 color profile</span>
+          <p>or click to choose a video file</p>
+          <span class="drop-hint">Choose a video, then select the frame rate you want</span>
         </div>
 
         <div class="limit-bar-wrap">
           <div class="limit-track">
             <div id="limitFill" class="limit-fill" style="width: 0%"></div>
           </div>
-          <span id="limitText" class="limit-text">0.0 MB / 150 MB · 60FPS AI</span>
+          <span id="limitText" class="limit-text">0.0 MB / 150 MB · 60 FPS</span>
         </div>
 
         <div id="scanView" class="scan-panel">
@@ -110,25 +110,25 @@
             <div class="scan-item"><span>SIZE</span><strong id="sv-size">—</strong></div>
             <div class="scan-item"><span>RESOLUTION</span><strong id="sv-res">—</strong></div>
             <div class="scan-item"><span>DURATION</span><strong id="sv-dur">—</strong></div>
-            <div class="scan-item"><span>ORG CODEC</span><strong id="sv-codec">—</strong></div>
+            <div class="scan-item" hidden><span>ORG CODEC</span><strong id="sv-codec">—</strong></div>
             <div class="scan-item"><span>STATUS</span><strong id="sv-health">—</strong></div>
           </div>
           <p id="scanNote" class="scan-note" hidden></p>
         </div>
 
         <div id="localReencodePanel" class="spec-card">
-          <h2>Y2Z Engine (ORIGINAL) · AI Enhanced 60 FPS</h2>
+          <h2>Choose your video finish</h2>
           <ul>
-            <li><b>60 FPS AI Upscale</b> · Real-ESRGAN Super-Resolution + Crisp Denoise</li>
-            <li><b>14 Mbps CBR VBV · BT.709 · faststart</b> · TikTok Anti-Compression sweet-spot</li>
-            <li>Auto-syncs with Original Video codec (H.264 / H.265) for clean restoration</li>
+            <li><b>60 FPS</b> · Quick enhancement with clearer details</li>
+            <li><b>120 FPS</b> · Smoother motion; may take longer to process</li>
+            <li>Original shape and natural colors are preserved where possible</li>
           </ul>
         </div>
 
         <div class="action-bar">
-          <label class="checkbox-pill">
+          <label class="checkbox-pill" hidden>
             <input id="h264Convert" type="checkbox" />
-            <span id="h264LabelText">Auto-Match Original Codec (H.264 / H.265) · Check to Force H.264</span>
+            <span id="h264LabelText">Auto-match video format</span>
           </label>
           <div class="action-btns">
             <button type="button" id="clearBtn" class="btn btn-ghost" hidden>Clear</button>
@@ -144,7 +144,7 @@
             <span id="progressPct" class="pct-number">0%</span>
             <span id="procStatus" class="proc-badge">Processing…</span>
           </div>
-          <div id="progressStage" class="stage-single-line">Initializing GPU video pipeline…</div>
+          <div id="progressStage" class="stage-single-line">Preparing your video…</div>
         </div>
 
         <div id="progressTrack" class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
@@ -154,22 +154,22 @@
         <div class="split-log-grid">
           <div class="split-pane telemetry-pane">
             <div class="pane-header">
-              <span>PIPELINE TELEMETRY</span>
-              <span class="pane-tag">GPU READY</span>
+              <span>PROCESS</span>
+              <span class="pane-tag">READY</span>
             </div>
             <div class="step-list" id="telemetrySteps">
               <div class="step-row active" data-step="connect">
                 <span class="step-dot"></span>
                 <div>
                   <strong>1. Engine Handshake</strong>
-                  <small>Verify encoder and server availability</small>
+                  <small>Preparing the video service</small>
                 </div>
               </div>
               <div class="step-row" data-step="upload">
                 <span class="step-dot"></span>
                 <div>
                   <strong>2. Source Stream Upload</strong>
-                  <small>Transfer raw MP4 to GPU storage</small>
+                  <small>Securely send your video for processing</small>
                 </div>
               </div>
               <div class="step-row" data-step="ai">
@@ -182,8 +182,8 @@
               <div class="step-row" data-step="encode">
                 <span class="step-dot"></span>
                 <div>
-                  <strong>4. BT.709 CBR Master &amp; Fetch</strong>
-                  <small>Org-Matched Codec + faststart</small>
+                  <strong>4. Finishing your video</strong>
+                  <small>Saving a clear, smooth result</small>
                 </div>
               </div>
             </div>
@@ -243,7 +243,7 @@
         <article class="howto-card glass-panel">
           <span class="step-num">STEP 03</span>
           <h3>Download Master MP4</h3>
-          <p>Click <b>Download Optimized Video</b> once finished. Temporary files auto-clear after 10 minutes.</p>
+          <p>Click <b>Download Optimized Video</b> once finished. Temporary videos clear after 10 minutes.</p>
         </article>
 
         <article class="howto-card glass-panel">
@@ -263,7 +263,7 @@
       <div class="section-head">
         <span class="section-kicker">@YEYINTZ METHOD · ANALYTICS</span>
         <h2>TikTok Video Analyzer &amp; Best Upload Times</h2>
-        <p>Inspect any TikTok video's quality, FPS, bitrate, codec, region, shadow ban status, and check your best upload windows.</p>
+        <p>Check public video performance and discover recommended posting times.</p>
       </div>
 
       <div class="kpi-grid">
@@ -284,8 +284,8 @@
         </div>
         <div class="kpi-card glass-panel">
           <span class="kpi-label">VIDEO ENGINE</span>
-          <strong id="eng-uptime" class="kpi-val">UPTIME 99.9%</strong>
-          <span id="eng-last" class="kpi-foot">GPU-aware FFmpeg / CPU fallback</span>
+          <strong id="eng-uptime" class="kpi-val">READY</strong>
+          <span id="eng-last" class="kpi-foot">Video service ready</span>
         </div>
       </div>
 
@@ -296,19 +296,19 @@
             <span class="tt-engine-name">TikTok Video Analyzer</span>
             <span class="tt-engine-ver">v2.1</span>
           </div>
-          <p class="an-desc">Paste any TikTok video link to inspect metadata, engagement stats, FPS, codec, bitrate, and shadow ban status.</p>
+          <p class="an-desc">Paste a public TikTok video link to review engagement and post details.</p>
 
           <form id="ttAnalyzeForm" class="tt-input-row">
             <div class="tt-input-wrap">
               <label class="visually-hidden" for="ttUrlInput">TikTok video URL</label>
-              <input type="url" id="ttUrlInput" class="tt-input" placeholder="https://www.tiktok.com/@user/video/…" autocomplete="off" />
+              <input type="url" id="ttUrlInput" class="tt-input" placeholder="Paste a public TikTok video link" autocomplete="off" />
             </div>
             <button class="btn btn-run btn-tt-analyze" id="ttAnalyzeBtn" type="submit">Analyze</button>
           </form>
 
           <div class="tt-loading" id="ttLoading">
             <div class="tt-spinner"></div>
-            <div class="tt-loading-text">Fetching video metadata &amp; stream specs…</div>
+            <div class="tt-loading-text">Checking video details…</div>
           </div>
 
           <div class="tt-error" id="ttError" role="alert"></div>
@@ -361,7 +361,7 @@
               <div class="tt-tech"><div class="tt-tech-lbl">Download</div><div class="tt-tech-val" id="tech-download">—</div></div>
             </div>
 
-            <a id="ttVideoBtn" class="btn btn-download tt-video-btn" href="#" target="_blank" rel="noopener noreferrer" hidden>Download HD Video</a>
+
           </div>
         </div>
 
@@ -397,7 +397,7 @@
       <div class="section-head">
         <span class="section-kicker">UNIFIED CREATOR IDENTITY · TG + Y2Z</span>
         <h2>Creator Profile &amp; Account Quota</h2>
-        <p>Synced Telegram identity merged with your Y2Z Engine subscription tier, daily GPU quota, and encoding entitlements.</p>
+        <p>Your Telegram identity, daily usage, and membership plan.</p>
       </div>
 
       <div id="profileCard" class="profile-card glass-panel">
@@ -427,7 +427,7 @@
         <div class="profile-data-panel">
           <div class="profile-quota-box">
             <div class="profile-quota-top">
-              <span class="pq-label">DAILY GPU RENDER QUOTA</span>
+              <span class="pq-label">DAILY VIDEO OPTIMIZATIONS</span>
               <span id="prof-quota-text" class="pq-val">0 / 3 Used Today</span>
             </div>
             <div class="pq-track">
@@ -445,7 +445,7 @@
               <strong id="prof-max-size">150 MB</strong>
             </div>
             <div class="prof-spec-item">
-              <span>MAX ENGINE OUTPUT</span>
+              <span>VIDEO FINISH</span>
               <strong id="prof-max-engine">1080p · 60 FPS AI</strong>
             </div>
             <div class="prof-spec-item">
@@ -453,8 +453,8 @@
               <strong>10 Mins Auto-Clear</strong>
             </div>
             <div class="prof-spec-item">
-              <span>COLOR &amp; BITRATE</span>
-              <strong id="prof-bitrate-spec">BT.709 · 14 Mbps CBR</strong>
+              <span>OUTPUT QUALITY</span>
+              <strong id="prof-bitrate-spec">Clear, natural-looking video</strong>
             </div>
           </div>
 
@@ -486,8 +486,8 @@
           <ul class="tier-list">
             <li>3 AI optimizations per day</li>
             <li>Up to 150 MB per video</li>
-            <li>60 FPS Real-ESRGAN AI Upscale</li>
-            <li>BT.709 TikTok Anti-Compression</li>
+            <li>60 FPS quick clarity enhancement</li>
+            <li>Clear, smooth video enhancement</li>
           </ul>
           <button type="button" class="btn btn-ghost tier-btn" data-tier-cta="free">Start Free</button>
         </div>
@@ -501,8 +501,8 @@
           <ul class="tier-list">
             <li>10 AI optimizations per day</li>
             <li>Up to 250 MB per video</li>
-            <li>60 FPS AI + 120 FPS Optical-Flow Pro</li>
-            <li>Priority Dual T4 GPU Queue</li>
+            <li>60 FPS quick or 120 FPS extra-smooth video</li>
+            <li>Priority processing</li>
           </ul>
           <button type="button" class="btn btn-run tier-btn" data-tier-cta="plus">Upgrade to Plus</button>
         </div>
@@ -515,8 +515,8 @@
           <ul class="tier-list">
             <li>Unlimited daily AI optimizations</li>
             <li>Up to 500 MB per video</li>
-            <li>Full 120 FPS Optical-Flow + 1080p Crystal</li>
-            <li>20 Mbps CBR VBV Master Export</li>
+            <li>120 FPS extra-smooth video with enhanced clarity</li>
+            <li>Enhanced clarity with smooth motion</li>
           </ul>
           <button type="button" class="btn btn-ghost tier-btn" data-tier-cta="pro">Upgrade to Pro</button>
         </div>
@@ -525,13 +525,7 @@
 
     <!-- Footer -->
     <footer class="site-footer glass-panel">
-      <div class="footer-socials">
-        <span>Follow <b>@YeYintZ</b>:</span>
-        <a href="https://www.youtube.com/@YeYintZ" target="_blank" rel="noopener">YouTube</a>
-        <a href="https://www.tiktok.com/@yeyintz.aep" target="_blank" rel="noopener">TikTok</a>
-        <a href="https://web.sketchub.in/u/YeYint" target="_blank" rel="noopener">Sketchub</a>
-        <a href="https://www.fanbase.app/@yeyintz" target="_blank" rel="noopener">Fanbase</a>
-      </div>
+
       <div class="footer-legal">
         <span>Videos auto-delete after 10 mins · Only upload content you own.</span>
       </div>
@@ -545,28 +539,41 @@
         <h3>TikTok Auto Post</h3>
         <button type="button" id="ttAutoPostClose" class="icon-close" aria-label="Close">✕</button>
       </div>
-      <p class="modal-sub">Connect your Zernio API key once, then publish the optimized MP4 directly to your connected TikTok account.</p>
+      <p class="modal-sub">Save your Zernio key once. After it is saved, this setup card disappears and your TikTok account and post composer are shown.</p>
       <form id="ttAutoPostForm" class="tt-post-form">
-        <label class="cfg-row">
-          <span class="cfg-row-head"><span>Zernio API key</span><span>Required</span></span>
-          <input id="zernioApiKey" class="tt-input" type="password" autocomplete="off" placeholder="sk_… (leave blank to use saved key)" />
-        </label>
-        <label class="cfg-row">
-          <span class="cfg-row-head"><span>TikTok account ID</span><span>Optional</span></span>
-          <input id="zernioAccountId" class="tt-input" type="text" autocomplete="off" placeholder="Leave blank to auto-select your TikTok account" />
-        </label>
-        <label class="cfg-row">
-          <span class="cfg-row-head"><span>Post title / caption</span><span>Required</span></span>
-          <textarea id="ttPostTitle" class="tt-input tt-textarea" maxlength="2200" rows="3" placeholder="Write your TikTok title or caption…"></textarea>
-        </label>
-        <label class="cfg-row">
-          <span class="cfg-row-head"><span>Hashtags</span><span>Optional</span></span>
-          <input id="ttPostHashtags" class="tt-input" type="text" maxlength="500" placeholder="#fyp #yeyintz #video" />
-        </label>
+        <section id="ttApiSetupPane" class="tt-flow-pane" aria-labelledby="ttApiSetupTitle">
+          <h4 id="ttApiSetupTitle">Connect publishing API</h4>
+          <label class="cfg-row">
+            <span class="cfg-row-head"><span>Zernio API key</span><span>Required once</span></span>
+            <input id="zernioApiKey" class="tt-input" type="password" autocomplete="off" placeholder="Paste your Zernio API key (sk_…)" />
+          </label>
+          <p class="tt-help">Your key is encrypted before storage and never shown again.</p>
+          <button type="button" id="ttSaveApiKey" class="btn btn-run">Save API key &amp; connect</button>
+        </section>
+        <section id="ttComposerPane" class="tt-flow-pane" hidden aria-labelledby="ttComposerTitle">
+          <h4 id="ttComposerTitle">Post to TikTok</h4>
+          <div class="tt-connected-account">
+            <label class="cfg-row" for="zernioAccountId">
+              <span class="cfg-row-head"><span>Connected TikTok account</span><span id="ttAccountState">Loading…</span></span>
+              <select id="zernioAccountId" class="tt-input"><option value="">Select TikTok account</option></select>
+            </label>
+            <button type="button" id="ttChangeApiKey" class="btn btn-ghost tt-change-key">Change API key / reconnect</button>
+          </div>
+          <label class="cfg-row">
+            <span class="cfg-row-head"><span>Caption</span><span>Required</span></span>
+            <textarea id="ttPostTitle" class="tt-input tt-textarea" maxlength="2200" rows="4" placeholder="Write a caption…"></textarea>
+          </label>
+          <label class="cfg-row">
+            <span class="cfg-row-head"><span>Hashtags</span><span>Optional</span></span>
+            <input id="ttPostHashtags" class="tt-input" type="text" maxlength="500" placeholder="#topic #video" />
+          </label>
+          <div class="tt-hashtag-actions"><button type="button" id="ttSuggestHashtags" class="btn btn-ghost">Suggest topic hashtags</button><span>Topic suggestions, not live trend data</span></div>
+          <p class="tt-character-count"><span id="ttCaptionCount">0</span> / 2200 characters</p>
+        </section>
         <p id="ttAutoPostStatus" class="tt-post-status" role="status" hidden></p>
         <div class="settings-footer">
           <button type="button" id="ttAutoPostCancel" class="btn btn-ghost">Cancel</button>
-          <button type="submit" id="ttAutoPostSubmit" class="btn btn-run">Post to TikTok</button>
+          <button type="submit" id="ttAutoPostSubmit" class="btn btn-run" hidden>Post to TikTok</button>
         </div>
       </form>
     </div>
@@ -584,10 +591,10 @@
     </div>
   </dialog>
 
-  <script src="./config.js?v=4.1"></script>
-  <script src="./bg-effects.js?v=4.1"></script>
-  <script type="module" src="./app.js?v=4.1"></script>
-  <script type="module" src="./analytics.js?v=4.1"></script>
-  <script src="./ui-customizer.js?v=4.1"></script>
+  <script src="./config.js?v=2.1"></script>
+  <script src="./bg-effects.js?v=2.1"></script>
+  <script type="module" src="./app.js?v=2.1"></script>
+  <script type="module" src="./analytics.js?v=2.1"></script>
+  <script src="./ui-customizer.js?v=2.1"></script>
 </body>
 </html>

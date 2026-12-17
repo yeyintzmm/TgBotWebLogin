@@ -249,8 +249,8 @@ async function safeParseJson(res, offlineHint = "GPU Server is offline or unreac
 function setEngineError(message) {
   if (!engineError) return;
   if (!message) { engineError.hidden = true; engineError.textContent = ""; return; }
-  engineError.textContent = message;
-  engineError.hidden = false;
+  engineError.textContent = String(message).replace(/https?:\/\/\S+/gi, "").trim();
+  engineError.hidden = !engineError.textContent;
 }
 
 function showScanNote(message) {
@@ -265,7 +265,7 @@ function setLimit(usedMB) {
   const u = Number.isFinite(usedMB) ? usedMB : 0;
   const pct = limitMB > 0 ? Math.min(100, (u / limitMB) * 100) : 0;
   if (limitFill) limitFill.style.width = pct + "%";
-  const modeTag = selectedEngineMode === "ffmpeg" ? "120FPS PRO AI" : "60FPS AI";
+  const modeTag = selectedEngineMode === "ffmpeg" ? "120 FPS" : "60 FPS";
   if (limitText) limitText.textContent = `${u.toFixed(1)} MB / ${limitMB > 0 ? limitMB + " MB" : "Unlimited"} · ${modeTag}`;
 }
 
@@ -278,23 +278,23 @@ function switchEngineMode(mode) {
   });
   if (teleModeDescEl) {
     teleModeDescEl.textContent = selectedEngineMode === "ffmpeg"
-      ? "120 FPS GPU Optical-Flow + 1080p Crystal"
-      : "60 FPS Real-ESRGAN Detail Restoration";
+      ? "120 FPS smooth-motion enhancement"
+      : "60 FPS quick clarity enhancement";
   }
   if (modeInfoTitle && modeInfoList) {
     if (selectedEngineMode === "ffmpeg") {
-      modeInfoTitle.textContent = "Y2Z Engine (WITH FFMPEG) · Ultra Crystal 120 FPS";
+      modeInfoTitle.textContent = "120 FPS · Smoother Motion";
       modeInfoList.innerHTML = `
-        <li><b>120 FPS Smooth Motion</b> · AI Super-Resolution + GPU Optical-Flow Synthesis</li>
-        <li><b>1080p Crystal Zoom</b> · 1440p AI Upscale + Lanczos Supersample + Edge Clarity</li>
-        <li><b>20 Mbps CBR VBV · BT.709</b> · Auto-matched to Original H.264 / H.265 codec</li>
+        <li><b>120 FPS</b> · Smoother motion in fast scenes</li>
+        <li><b>Enhanced clarity</b> · Refined detail and natural color</li>
+        <li>Processing may take longer than 60 FPS</li>
       `;
     } else {
-      modeInfoTitle.textContent = "Y2Z Engine (ORIGINAL) · AI Enhanced 60 FPS";
+      modeInfoTitle.textContent = "60 FPS · Quick Clarity";
       modeInfoList.innerHTML = `
-        <li><b>60 FPS AI Upscale</b> · Real-ESRGAN Super-Resolution + Crisp Denoise</li>
-        <li><b>14 Mbps CBR VBV · BT.709 · faststart</b> · TikTok Anti-Compression sweet-spot</li>
-        <li>Auto-syncs with Original Video codec (H.264 / H.265) for clean restoration</li>
+        <li><b>60 FPS</b> · Faster processing for everyday videos</li>
+        <li><b>Enhanced clarity</b> · Cleaner detail and natural color</li>
+        <li>Best choice when processing speed matters</li>
       `;
     }
   }
@@ -302,7 +302,8 @@ function switchEngineMode(mode) {
 }
 
 function log(msg, cls = "") {
-  if (!procLogEl) return;
+  // Technical encoder details, host names, and URLs are intentionally not shown in the user interface.
+  if (!procLogEl || document.documentElement.dataset.simpleUi === "true") return;
   const line = document.createElement("div");
   line.className = "log-line" + (cls ? " " + cls : "");
   const stamp = new Date().toLocaleTimeString([], { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
@@ -328,10 +329,10 @@ function renderLiveStats(stats = {}) {
 
 function renderEngineStatus() {
   if (engDot) engDot.classList.remove("off");
-  if (engText) engText.textContent = "ONLINE";
-  if (engVersion) engVersion.textContent = "Y2Z ENGINE v3.5 · DUAL T4";
-  if (engUptime) engUptime.textContent = "UPTIME 99.9%";
-  if (engLast) engLast.textContent = "2x NVIDIA T4 · 30 GB VRAM";
+  if (engText) engText.textContent = "READY";
+  if (engVersion) engVersion.textContent = "Y2Z ENGINE v2.1";
+  if (engUptime) engUptime.textContent = "READY";
+  if (engLast) engLast.textContent = "Video enhancement available";
 }
 
 function renderHeroLogin() {
@@ -386,16 +387,14 @@ function renderProfileSection(user, tier, u) {
 
   if (maxSizeEl) maxSizeEl.textContent = `${maxMB} MB`;
   if (maxEngineEl) {
-    maxEngineEl.textContent = tierKey === "free" ? "1080p · 60 FPS AI" : "1080p · 120 FPS Pro Crystal";
+    maxEngineEl.textContent = tierKey === "free" ? "60 FPS quick clarity" : "60 / 120 FPS choices";
   }
-  if (bitrateSpecEl) {
-    bitrateSpecEl.textContent = tierKey === "free" ? "BT.709 · 14 Mbps CBR" : "BT.709 · 20 Mbps CBR";
-  }
+  if (bitrateSpecEl) bitrateSpecEl.textContent = "Clear, natural-looking video";
 
   if (limit === null) {
     if (quotaTextEl) quotaTextEl.textContent = `${used} Used Today · Unlimited`;
     if (quotaFillEl) quotaFillEl.style.width = "100%";
-    if (quotaRemEl) quotaRemEl.textContent = "Unlimited daily GPU renders";
+    if (quotaRemEl) quotaRemEl.textContent = "Unlimited daily optimizations";
   } else {
     const safeLimit = Math.max(1, Number(limit) || 3);
     const rem = Math.max(0, Number(u && u.remaining !== null && u.remaining !== undefined ? u.remaining : safeLimit - used));
@@ -634,7 +633,7 @@ async function mountTelegramLogin() {
   if (!slot) return;
   if (loggedIn) { closeTelegramLoginPrompt(); return; }
   if (!apiBase) {
-    const message = "Backend required. Connect YEYINTZ_API_BASE in config.js.";
+    const message = "Login is temporarily unavailable. Please try again later.";
     slot.replaceChildren(telegramLoginNotice(message));
     setEngineError(message);
     return;
@@ -652,7 +651,7 @@ async function mountTelegramLogin() {
   const clientId = String(config.clientId || config.botId || "").trim();
 
   if (!clientId && (!config.configured || !config.botUsername)) {
-    const message = "Telegram login requires TELEGRAM_BOT_TOKEN and TELEGRAM_CLIENT_ID on backend.";
+    const message = "Telegram login is not available yet. Please try again later.";
     slot.replaceChildren(telegramLoginNotice(message));
     setEngineError(message);
     return;
@@ -762,11 +761,15 @@ async function logout() {
   closeTelegramLoginPrompt();
 }
 
-function setProgress(p, stage) {
+function setProgress(p, _stage) {
   currentProgress = Math.max(0, Math.min(100, Number(p) || 0));
   if (progressFill) progressFill.style.width = currentProgress + "%";
   if (progressPct) progressPct.textContent = Math.round(currentProgress) + "%";
-  if (stage && progressStage) progressStage.textContent = stage.length > 72 ? stage.slice(0, 69) + "…" : stage;
+  if (progressStage) {
+    progressStage.textContent = currentProgress >= 96 ? "Finishing your video…"
+      : currentProgress >= 38 ? "Enhancing video clarity…"
+      : currentProgress >= 8 ? "Preparing your video…" : "Getting ready…";
+  }
   const track = $("#progressTrack");
   if (track) track.setAttribute("aria-valuenow", String(Math.round(currentProgress)));
 }
@@ -991,7 +994,7 @@ async function waitForEngineCompletion(eventId, mainSignal, engineUrl) {
     };
 
     timeoutTimer = setTimeout(() => {
-      finishErr(new Error("GPU processing timed out after 12 minutes. Try a shorter clip."));
+      finishErr(new Error("Processing took too long. Try a shorter video or choose 60 FPS."));
     }, MAX_JOB_WAIT_MS);
 
     pollTimer = setInterval(async () => {
@@ -1003,7 +1006,7 @@ async function waitForEngineCompletion(eventId, mainSignal, engineUrl) {
           signal: mainSignal
         });
         if (!res.ok) {
-          if (res.status === 404) finishErr(new Error("Job lost because Kaggle GPU Server restarted. Please re-run."));
+          if (res.status === 404) finishErr(new Error("Video processing was interrupted. Please try again."));
           return;
         }
         const job = await safeParseJson(res);
@@ -1109,7 +1112,7 @@ async function optimize() {
 
   log(`Mode: ${isPro ? "Y2Z Pro · 120 FPS Optical-Flow AI" : "Y2Z Original · 60 FPS AI"}`, "hi");
   log(`Input: ${file.name} (${formatBytes(file.size)}) · Org Codec: ${detectedSourceCodec} Detected`, "ok");
-  log(`Cluster: ${engineUrl}`);
+  log("Preparing video processing…");
   if (forceH264) {
     log("Manual override: Force H.264 High Profile enabled.", "warn");
   } else {
@@ -1129,7 +1132,7 @@ async function optimize() {
       log(`GPU Engine Online (${healthInfo.gpus || (healthInfo.gpu ? 1 : 0)} GPU · NVENC: ${healthInfo.nvenc ? "ON" : (healthInfo.gpu ? "ON" : "CPU")})`, "ok");
     } catch (pingErr) {
       if (pingErr && pingErr.name === "AbortError") throw pingErr;
-      throw new Error(`Cannot reach GPU Server (${engineUrl}). Check: (1) Kaggle Notebook is running, (2) config.js URL is updated, or (3) toggle VPN.`);
+      throw new Error("Could not connect to the video service. Please try again later.");
     }
 
     updateTelemetryStep("upload");
@@ -1150,7 +1153,7 @@ async function optimize() {
 
     updateTelemetryStep("ai");
     log("Upload complete. Dispatching frames to GPU video engine…", "ok");
-    if (procStatus) procStatus.textContent = isPro ? "120 FPS AI Rendering…" : "60 FPS AI Rendering…";
+    if (procStatus) procStatus.textContent = isPro ? "Processing · 120 FPS…" : "Processing · 60 FPS…";
     startProgressCreep(38, 60, isPro ? "Starting 120 FPS Pro pipeline…" : "Starting 60 FPS pipeline…");
 
     const callRes = await fetch(`${engineUrl}/gradio_api/call/enhance_video`, {
@@ -1175,7 +1178,7 @@ async function optimize() {
     stopProgressCreep();
     updateTelemetryStep("encode");
     setProgress(95, "Fetching rendered MP4 from GPU storage…");
-    if (procStatus) procStatus.textContent = "Downloading MP4…";
+    if (procStatus) procStatus.textContent = "Finishing your video…";
     log("Fetching rendered MP4 from cloud GPU storage…");
 
     const videoRes = await fetch(outputFileUrl, {
@@ -1198,7 +1201,7 @@ async function optimize() {
 
     log(`Output ready: ${outputName} (${formatBytes(blob.size)})`, "ok");
     if (resultSummary) {
-      resultSummary.textContent = `Done! ${outputName} · ${formatBytes(blob.size)} · ${isPro ? "120 FPS Crystal Pro AI" : "60 FPS AI Enhanced"} · ${detectedSourceCodec} Matched.`;
+      resultSummary.textContent = `Your ${isPro ? "120 FPS smooth" : "60 FPS clear"} video is ready to save.`;
       resultSummary.hidden = false;
     }
 
@@ -1219,8 +1222,12 @@ async function optimize() {
     const errMsg = (error && error.message) || "Optimization failed";
     log("ERROR: " + errMsg, "err");
     setDownloadVisible(false, false, "Download Optimized Video");
-    if (procStatus) procStatus.textContent = "Failed";
-    if (progressStage) progressStage.textContent = "Pipeline stopped — see Live Execution Log for details.";
+    if (procStatus) procStatus.textContent = "Could not finish";
+    if (resultSummary) {
+      resultSummary.textContent = "Video processing could not be completed. Please try again or choose 60 FPS for a quicker option.";
+      resultSummary.hidden = false;
+    }
+    if (progressStage) progressStage.textContent = "Could not finish this video. Please try again.";
     if (cancelBtn) cancelBtn.hidden = true;
     if (againBtn) againBtn.hidden = false;
   } finally {
@@ -1247,6 +1254,13 @@ const ttPostForm = $("#ttAutoPostForm");
 const ttPostClose = $("#ttAutoPostClose");
 const ttPostCancel = $("#ttAutoPostCancel");
 const ttPostSubmit = $("#ttAutoPostSubmit");
+const ttApiSetupPane = $("#ttApiSetupPane");
+const ttComposerPane = $("#ttComposerPane");
+const ttSaveApiKey = $("#ttSaveApiKey");
+const ttChangeApiKey = $("#ttChangeApiKey");
+const ttAccountState = $("#ttAccountState");
+const ttSuggestHashtags = $("#ttSuggestHashtags");
+const ttCaptionCount = $("#ttCaptionCount");
 const zernioApiKeyInput = $("#zernioApiKey");
 const zernioAccountIdInput = $("#zernioAccountId");
 const ttPostTitleInput = $("#ttPostTitle");
@@ -1255,8 +1269,9 @@ const ttPostStatus = $("#ttAutoPostStatus");
 
 function setTtPostStatus(message = "", type = "") {
   if (!ttPostStatus) return;
-  ttPostStatus.textContent = message;
-  ttPostStatus.hidden = !message;
+  const safeMessage = String(message || "").replace(/https?:\/\/\S+/gi, "").trim();
+  ttPostStatus.textContent = safeMessage;
+  ttPostStatus.hidden = !safeMessage;
   ttPostStatus.className = `tt-post-status${type ? ` ${type}` : ""}`;
 }
 
@@ -1267,22 +1282,73 @@ function closeTtPostModal() {
   if (typeof ttPostModal.close === "function" && ttPostModal.open) ttPostModal.close();
 }
 
+function showTtPane(configured) {
+  if (ttApiSetupPane) ttApiSetupPane.hidden = configured;
+  if (ttComposerPane) ttComposerPane.hidden = !configured;
+  if (ttPostSubmit) ttPostSubmit.hidden = !configured;
+}
+
+async function loadTtAccounts() {
+  if (ttAccountState) ttAccountState.textContent = "Loading accounts…";
+  const res = await apiFetch("/api/zernio/accounts", { cache: "no-store" });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || "Could not load TikTok accounts.");
+  const accounts = Array.isArray(data.accounts) ? data.accounts : [];
+  if (zernioAccountIdInput) {
+    zernioAccountIdInput.innerHTML = '<option value="">Select TikTok account</option>';
+    for (const account of accounts) {
+      const option = document.createElement("option");
+      option.value = account.id;
+      option.textContent = account.username ? `@${account.username.replace(/^@/, "")}` : (account.name || `TikTok account ${account.id}`);
+      zernioAccountIdInput.appendChild(option);
+    }
+    if (data.selectedAccountId) zernioAccountIdInput.value = data.selectedAccountId;
+    if (!zernioAccountIdInput.value && accounts.length === 1) zernioAccountIdInput.value = accounts[0].id;
+  }
+  if (ttAccountState) ttAccountState.textContent = accounts.length ? `${accounts.length} account${accounts.length === 1 ? "" : "s"} connected` : "No TikTok account connected";
+  if (!accounts.length) throw new Error("No TikTok account found. Connect TikTok in Zernio, then reload accounts.");
+}
+
 async function openTtPostModal() {
   if (!loggedIn) { await openLoginForUpload(); return; }
   if (!outputUrl) { setEngineError("Optimize a video first."); return; }
   if (!ttPostModal) return;
   setTtPostStatus("");
+  showTtPane(false);
   try {
     const res = await apiFetch("/api/zernio/config", { cache: "no-store" });
-    if (res.ok) {
-      const cfg = await res.json();
-      if (zernioAccountIdInput && cfg.accountId) zernioAccountIdInput.value = cfg.accountId;
+    const cfg = res.ok ? await res.json() : {};
+    showTtPane(Boolean(cfg.configured));
+    if (cfg.configured) {
+      try { await loadTtAccounts(); } catch (err) { setTtPostStatus(err.message, "error"); }
     }
-  } catch {}
+  } catch { showTtPane(false); }
   if (ttPostTitleInput && !ttPostTitleInput.value) ttPostTitleInput.value = baseName(outputName || "optimized-video").replace(/[-_]+/g, " ");
+  if (ttCaptionCount) ttCaptionCount.textContent = String(ttPostTitleInput?.value.length || 0);
   ttPostModal.classList.add("show");
   ttPostModal.setAttribute("aria-hidden", "false");
   if (typeof ttPostModal.showModal === "function" && !ttPostModal.open) ttPostModal.showModal();
+}
+
+async function saveTtApiKey() {
+  const apiKey = String(zernioApiKeyInput?.value || "").trim();
+  if (!apiKey) { setTtPostStatus("Paste your Zernio API key first.", "error"); return; }
+  if (ttSaveApiKey) { ttSaveApiKey.disabled = true; ttSaveApiKey.textContent = "Saving…"; }
+  setTtPostStatus("Saving your encrypted API key and loading TikTok accounts…");
+  try {
+    const res = await apiFetch("/api/zernio/config", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ apiKey }) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || "Could not save Zernio settings.");
+    if (zernioApiKeyInput) zernioApiKeyInput.value = "";
+    showTtPane(true);
+    try {
+      await loadTtAccounts();
+      setTtPostStatus("API key saved. Your connected TikTok account is ready.", "ok");
+    } catch (err) {
+      setTtPostStatus(`API key saved. ${err.message} Close and reopen Auto Post to retry.`, "error");
+    }
+  } catch (err) { showTtPane(false); setTtPostStatus(err.message || "Could not connect Zernio.", "error"); }
+  finally { if (ttSaveApiKey) { ttSaveApiKey.disabled = false; ttSaveApiKey.textContent = "Save API key & connect"; } }
 }
 
 function normalizeHashtags(raw) {
@@ -1292,21 +1358,18 @@ function normalizeHashtags(raw) {
 async function postToTiktok(e) {
   e.preventDefault();
   if (!outputUrl || !loggedIn || !apiBase) return;
-  const apiKey = String(zernioApiKeyInput?.value || "").trim();
   const accountId = String(zernioAccountIdInput?.value || "").trim();
   const title = String(ttPostTitleInput?.value || "").trim();
   const hashtags = normalizeHashtags(ttPostHashtagsInput?.value);
+  if (!accountId) { setTtPostStatus("Select a connected TikTok account first.", "error"); return; }
   if (!title) { setTtPostStatus("Please enter a post title or caption.", "error"); return; }
   if (title.length + (hashtags ? hashtags.length + 1 : 0) > 2200) { setTtPostStatus("Title and hashtags must be 2,200 characters or fewer.", "error"); return; }
   if (ttPostSubmit) { ttPostSubmit.disabled = true; ttPostSubmit.textContent = "Posting…"; }
   setTtPostStatus("Uploading the optimized MP4 to Zernio…");
   try {
-    if (apiKey) {
-      const saveRes = await apiFetch("/api/zernio/config", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ apiKey, accountId }) });
-      const saveData = await saveRes.json().catch(() => ({}));
-      if (!saveRes.ok) throw new Error(saveData.error || "Could not save Zernio settings.");
-      if (zernioApiKeyInput) zernioApiKeyInput.value = "";
-    }
+    const accountRes = await apiFetch("/api/zernio/config", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accountId }) });
+    const accountData = await accountRes.json().catch(() => ({}));
+    if (!accountRes.ok) throw new Error(accountData.error || "Could not save the selected TikTok account.");
     const blob = await fetch(outputUrl).then((res) => { if (!res.ok) throw new Error("Optimized video is no longer available. Re-optimize it."); return res.blob(); });
     const body = await blob.arrayBuffer();
     const res = await apiFetch("/api/zernio/post", { method: "POST", headers: { "Content-Type": blob.type || "video/mp4", "X-Zernio-Title": title, "X-Zernio-Hashtags": hashtags, "X-Zernio-Filename": outputName || "optimized-video.mp4", ...(accountId ? { "X-Zernio-Account-Id": accountId } : {}) }, body });
@@ -1371,6 +1434,15 @@ if (clearBtn) clearBtn.addEventListener("click", resetUI);
 if (dlBtn) dlBtn.addEventListener("click", download);
 if (ttAutoPostBtn) ttAutoPostBtn.addEventListener("click", () => void openTtPostModal());
 if (ttPostForm) ttPostForm.addEventListener("submit", (e) => void postToTiktok(e));
+if (ttSaveApiKey) ttSaveApiKey.addEventListener("click", () => void saveTtApiKey());
+if (ttChangeApiKey) ttChangeApiKey.addEventListener("click", () => { showTtPane(false); setTtPostStatus("Enter a new key to replace the saved key."); });
+if (ttPostTitleInput && ttCaptionCount) ttPostTitleInput.addEventListener("input", () => { ttCaptionCount.textContent = String(ttPostTitleInput.value.length); });
+if (ttSuggestHashtags) ttSuggestHashtags.addEventListener("click", () => {
+  const text = String(ttPostTitleInput?.value || "").toLowerCase();
+  const rules = [[/dance|edit|aep|transition/, ["#videoedit", "#edit", "#transition"]], [/game|gaming|gameplay/, ["#gaming", "#gameplay", "#gamer"]], [/food|cook|recipe/, ["#food", "#recipe", "#cooking"]], [/travel|trip|place/, ["#travel", "#travelvideo", "#explore"]], [/music|song|cover/, ["#music", "#cover", "#song"]], [/beauty|makeup|skin/, ["#beauty", "#makeup", "#tutorial"]]];
+  const chosen = rules.find(([re]) => re.test(text))?.[1] || ["#video", "#creator", "#tiktok"];
+  if (ttPostHashtagsInput) { const existing = normalizeHashtags(ttPostHashtagsInput.value); ttPostHashtagsInput.value = [...new Set(`${existing} ${chosen.join(" ")}`.trim().split(/\s+/).filter(Boolean))].join(" "); }
+});
 if (ttPostClose) ttPostClose.addEventListener("click", closeTtPostModal);
 if (ttPostCancel) ttPostCancel.addEventListener("click", closeTtPostModal);
 if (againBtn) {

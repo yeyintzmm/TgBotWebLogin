@@ -101,8 +101,7 @@ async function fetchTikTokVideoData(videoUrl) {
       region: String(d.region || "GLOBAL").toUpperCase(),
       shadowBan: Number(d.play_count || 0) > 0 ? "Clean · Indexed" : "Low Reach / Pending",
       status: "Active · Public",
-      bitrate: bitrateMbps,
-      downloadUrl: d.hdplay || d.play || ""
+      bitrate: bitrateMbps
     }
   };
 }
@@ -124,7 +123,7 @@ function setupVideoAnalyzer() {
     const rawUrl = urlInput.value.trim();
     if (!rawUrl || !/tiktok\.com/i.test(rawUrl)) {
       if (errorEl) {
-        errorEl.textContent = "Please paste a valid TikTok video URL (e.g. https://www.tiktok.com/@user/video/…).";
+        errorEl.textContent = "Please paste a valid public TikTok video address.";
         errorEl.classList.add("show");
       }
       return;
@@ -139,7 +138,7 @@ function setupVideoAnalyzer() {
       const { source, payload } = await fetchTikTokVideoData(rawUrl);
 
       if (demoNote && demoReason) {
-        demoReason.textContent = `Connected via ${source} · Live Stream Telemetry`;
+        demoReason.textContent = "Public video information loaded.";
         demoNote.hidden = false;
       }
 
@@ -181,7 +180,7 @@ function setupVideoAnalyzer() {
       const catsEl = $("#ttCategories");
       if (catsEl) {
         catsEl.innerHTML = "";
-        const chips = [payload.resolution, payload.fps, payload.codec].filter(Boolean);
+        const chips = [payload.fps].filter(Boolean);
         chips.forEach((c) => {
           const span = document.createElement("span");
           span.className = "tt-cat-chip";
@@ -205,22 +204,12 @@ function setupVideoAnalyzer() {
       setTxt("#ttShadowBan", payload.shadowBan);
       setTxt("#tech-status", payload.status);
       setTxt("#tech-bitrate", payload.bitrate);
-      setTxt("#tech-download", payload.downloadUrl ? "HD MP4 Ready" : "Stream Protected");
-
-      const dlBtn = $("#ttVideoBtn");
-      if (dlBtn) {
-        if (payload.downloadUrl) {
-          dlBtn.href = payload.downloadUrl;
-          dlBtn.hidden = false;
-        } else {
-          dlBtn.hidden = true;
-        }
-      }
+      setTxt("#tech-download", "");
 
       if (resultEl) resultEl.classList.add("show");
     } catch (err) {
       if (errorEl) {
-        errorEl.textContent = (err && err.message) || "Failed to analyze TikTok video.";
+        errorEl.textContent = "Could not analyze this video. Please check the address and try again.";
         errorEl.classList.add("show");
       }
     } finally {
