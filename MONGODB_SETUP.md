@@ -6,7 +6,7 @@ Y2Z Engine v2.1 backend သည် account, usage counter, UI theme နှင့�
 
 MongoDB driver v7 အတွက် Node.js `20.19.0` သို့မဟုတ် အထက်လိုအပ်သည်။
 
-- `MONGODB_URI` — MongoDB connection string။ Database user အတွက် လိုအပ်သည့် read/write permissions ပေးပါ။
+- `MONGODB_URI` — MongoDB connection string။ Database user အတွက် လိုအပ်သည့် read and write permissions ပေးပါ။
 - `MONGODB_DB` — database အမည်၊ မသတ်မှတ်လျှင် `y2z_engine` ကို သုံးမည်။
 - `SESSION_SECRET` — အားကောင်းပြီး ခန့်မှန်းမရသော secret။ Session များနှင့် သိမ်းထားသော Zernio key များကို ကာကွယ်ရန် အသုံးပြုသည်။ တန်ဖိုးပြောင်းလဲလျှင် ယခင် encrypted Zernio key များကို ပြန်ဖတ်မရနိုင်သောကြောင့် တည်ငြိမ်စွာထားပါ။
 
