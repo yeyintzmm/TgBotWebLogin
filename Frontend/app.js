@@ -521,8 +521,14 @@ function renderUsage(u = {}) {
     navUsage.replaceChildren();
     const strong = document.createElement("b");
     const suffix = document.createTextNode(` · ${String(tierLabel).toUpperCase()}`);
-    if (limit === null) strong.textContent = "Unlimited";
-    else { const rem = remaining ?? Math.max(0, Number(limit) - used); strong.textContent = String(rem); navUsage.append(strong, document.createTextNode(`/${String(limit)}`)); }
+    if (limit === null) {
+      strong.textContent = "Unlimited";
+      navUsage.append(strong);
+    } else {
+      const rem = remaining ?? Math.max(0, Number(limit) - used);
+      strong.textContent = String(rem);
+      navUsage.append(strong, document.createTextNode(`/${String(limit)}`));
+    }
     navUsage.append(suffix);
   }
 }
@@ -1163,7 +1169,8 @@ async function optimize() {
       log(`GPU Engine Online (${healthInfo.gpus || (healthInfo.gpu ? 1 : 0)} GPU · NVENC: ${healthInfo.nvenc ? "ON" : (healthInfo.gpu ? "ON" : "CPU")})`, "ok");
     } catch (pingErr) {
       if (pingErr && pingErr.name === "AbortError") throw pingErr;
-      throw new Error("Could not connect to the video service. Please try again later.");
+      console.error("Engine ping failed:", engineUrl, pingErr);
+      throw new Error(pingErr?.message || "Could not connect to the video service. Please try again later.");
     }
 
     updateTelemetryStep("upload");
