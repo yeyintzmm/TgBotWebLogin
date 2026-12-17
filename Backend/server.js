@@ -5,6 +5,7 @@ const path = require("path");
 const crypto = require("crypto");
 const express = require("express");
 const TelegramBot = require("node-telegram-bot-api");
+const { MongoClient } = require("mongodb");
 
 const app = express();
 const PORT = Number(process.env.PORT || 3000);
@@ -19,9 +20,16 @@ const ALLOWED_ORIGINS = new Set(
     .split(",").map((value) => value.trim().replace(/\/+$/, "")).filter(Boolean)
 );
 const PRIMARY_ORIGIN = Array.from(ALLOWED_ORIGINS)[0] || "https://yeyintz.site";
-const SUPABASE_URL = String(process.env.SUPABASE_URL || "").trim().replace(/\/+$/, "");
-const SUPABASE_SERVICE_ROLE_KEY = String(process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
+const MONGODB_URI = String(process.env.MONGODB_URI || "").trim();
+const MONGODB_DB = String(process.env.MONGODB_DB || "y2z_engine").trim();
 const ZERNIO_API_BASE = "https://zernio.com/api";
+let mongoClient = null;
+let mongoConnectionPromise = null;
+let mongoDatabase = null;
+let usersCollection = null;
+let usageCollection = null;
+let uiThemeCollection = null;
+let zernioCredentialsCollection = null;
 
 const KPAY_NUMBER = String(process.env.KPAY_NUMBER || "09xxxxxxxxx").trim();
 const KPAY_NAME = String(process.env.KPAY_NAME || "Ye Yint").trim();
@@ -29,13 +37,11 @@ const KPAY_NAME = String(process.env.KPAY_NAME || "Ye Yint").trim();
 const PRO_USER_IDS = new Set((process.env.PRO_USER_IDS || "").split(",").map((s) => s.trim()).filter(Boolean));
 const PLUS_USER_IDS = new Set((process.env.PLUS_USER_IDS || "").split(",").map((s) => s.trim()).filter(Boolean));
 
-// ── Debounced JSON Storage ──
+// ── MongoDB persistence; legacy JSON is read only for one-time migration ──
 const DB_DIR = path.join(__dirname, "db");
 const USERS_DB_FILE = path.join(DB_DIR, "users.json");
 const USAGE_DB_FILE = path.join(DB_DIR, "usage.json");
 const UI_THEME_DB_FILE = path.join(DB_DIR, "ui-theme.json");
-
-if (!fs.existsSync(DB_DIR)) fs.mkdirSync(DB_DIR, { recursive: true });
 
 function loadJson(file, fallback) {
   try {
@@ -68,22 +74,76 @@ const DEFAULT_UI_THEME = {
   snowColor: "#ffffff"
 };
 
-let usersDb = loadJson(USERS_DB_FILE, {});
-let usageDb = loadJson(USAGE_DB_FILE, {});
-let uiThemeDb = loadJson(UI_THEME_DB_FILE, {
+let usersDb = {};
+let usageDb = {};
+let uiThemeDb = {
   version: 1,
   updatedAt: new Date().toISOString(),
   config: { ...DEFAULT_UI_THEME }
-});
-
+};
 let usersWriteTimer = null;
 let usageWriteTimer = null;
+let persistenceQueue = Promise.resolve();
+
+async function getMongoDatabase() {
+  if (!MONGODB_URI) throw new Error("MongoDB is not configured. Add MONGODB_URI to the backend environment.");
+  if (!mongoConnectionPromise) {
+    mongoClient = new MongoClient(MONGODB_URI, { serverSelectionTimeoutMS: 10000 });
+    mongoConnectionPromise = mongoClient.connect().catch((err) => {
+      mongoConnectionPromise = null;
+      mongoClient = null;
+      mongoDatabase = null;
+      throw err;
+    });
+  }
+  await mongoConnectionPromise;
+  if (!mongoDatabase) mongoDatabase = mongoClient.db(MONGODB_DB);
+  return mongoDatabase;
+}
+
+function snapshotObject(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+
+async function readObjectCollection(collection) {
+  const docs = await collection.find({}).toArray();
+  return Object.fromEntries(docs.map(({ _id, ...value }) => [String(_id), value]));
+}
+
+async function importLegacyMap(collection, file) {
+  if ((await collection.countDocuments()) > 0 || !fs.existsSync(file)) return false;
+  const legacy = loadJson(file, {});
+  const entries = Object.entries(legacy && typeof legacy === "object" ? legacy : {});
+  if (entries.length) {
+    await collection.bulkWrite(entries.map(([id, value]) => ({
+      replaceOne: { filter: { _id: String(id) }, replacement: { ...value, _id: String(id) }, upsert: true }
+    })), { ordered: false });
+  }
+  return entries.length > 0;
+}
+
+async function writeObjectMap(collection, values) {
+  const entries = Object.entries(values);
+  if (entries.length) {
+    await collection.bulkWrite(entries.map(([id, value]) => ({
+      replaceOne: { filter: { _id: String(id) }, replacement: { ...value, _id: String(id) }, upsert: true }
+    })), { ordered: false });
+  }
+  const ids = entries.map(([id]) => String(id));
+  await collection.deleteMany(ids.length ? { _id: { $nin: ids } } : {});
+}
+
+function queuePersistence(collection, snapshot) {
+  persistenceQueue = persistenceQueue
+    .then(() => writeObjectMap(collection, snapshot))
+    .catch((error) => console.error("MongoDB persistence error:", error.message));
+}
 
 function scheduleSaveUsers() {
   if (usersWriteTimer) return;
   usersWriteTimer = setTimeout(() => {
     usersWriteTimer = null;
-    fs.promises.writeFile(USERS_DB_FILE, JSON.stringify(usersDb, null, 2), "utf8").catch(() => {});
+    if (usersCollection) queuePersistence(usersCollection, snapshotObject(usersDb));
   }, 800);
 }
 
@@ -91,12 +151,38 @@ function scheduleSaveUsage() {
   if (usageWriteTimer) return;
   usageWriteTimer = setTimeout(() => {
     usageWriteTimer = null;
-    fs.promises.writeFile(USAGE_DB_FILE, JSON.stringify(usageDb, null, 2), "utf8").catch(() => {});
+    if (usageCollection) queuePersistence(usageCollection, snapshotObject(usageDb));
   }, 800);
 }
 
 async function saveUiThemeImmediate() {
-  await fs.promises.writeFile(UI_THEME_DB_FILE, JSON.stringify(uiThemeDb, null, 2), "utf8");
+  if (!uiThemeCollection) throw new Error("MongoDB storage is not ready.");
+  await uiThemeCollection.replaceOne({ _id: "global" }, { ...uiThemeDb, _id: "global" }, { upsert: true });
+}
+
+async function initMongoPersistence() {
+  const db = await getMongoDatabase();
+  usersCollection = db.collection("users");
+  usageCollection = db.collection("usage");
+  uiThemeCollection = db.collection("ui_theme");
+  zernioCredentialsCollection = db.collection("zernio_credentials");
+  await Promise.all([
+    zernioCredentialsCollection.createIndex({ userId: 1 }, { unique: true }),
+    importLegacyMap(usersCollection, USERS_DB_FILE),
+    importLegacyMap(usageCollection, USAGE_DB_FILE)
+  ]);
+  usersDb = await readObjectCollection(usersCollection);
+  usageDb = await readObjectCollection(usageCollection);
+  const theme = await uiThemeCollection.findOne({ _id: "global" });
+  if (theme) {
+    const { _id, ...storedTheme } = theme;
+    uiThemeDb = storedTheme;
+  } else {
+    const legacyTheme = loadJson(UI_THEME_DB_FILE, null);
+    if (legacyTheme && typeof legacyTheme === "object") uiThemeDb = legacyTheme;
+    await saveUiThemeImmediate();
+  }
+  migrateDuplicateAccounts();
 }
 
 function sanitizeUiThemeConfig(input) {
@@ -400,7 +486,7 @@ app.use((req, res, next) => {
   res.setHeader("Access-Control-Allow-Origin", origin || PRIMARY_ORIGIN);
   res.setHeader("Vary", "Origin");
   res.setHeader("Access-Control-Allow-Credentials", "true");
-  res.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
+  res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization,Cache-Control,X-Zernio-Title,X-Zernio-Hashtags,X-Zernio-Filename,X-Zernio-Account-Id");
   if (req.method === "OPTIONS") return res.sendStatus(204);
   next();
@@ -509,11 +595,7 @@ function extractTgUserFromClaims(claims) {
   };
 }
 
-// ── Supabase-backed Zernio credentials and posting helpers ──
-function supabaseReady() {
-  return Boolean(SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY);
-}
-
+// ── MongoDB-backed encrypted Zernio credentials ──
 function encryptionKey() {
   return crypto.createHash("sha256").update(SESSION_SECRET).digest();
 }
@@ -533,27 +615,17 @@ function decryptSecret(value) {
   return Buffer.concat([decipher.update(Buffer.from(dataPart, "base64url")), decipher.final()]).toString("utf8");
 }
 
-async function supabaseFetch(pathname, options = {}) {
-  if (!supabaseReady()) throw new Error("Supabase is not configured on the backend. Add SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY.");
-  const response = await fetch(`${SUPABASE_URL}/rest/v1/${pathname}`, {
-    ...options,
-    headers: {
-      apikey: SUPABASE_SERVICE_ROLE_KEY,
-      Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
-      "Content-Type": "application/json",
-      ...(options.headers || {})
-    }
-  });
-  const text = await response.text();
-  let data = null;
-  try { data = text ? JSON.parse(text) : null; } catch { data = null; }
-  if (!response.ok) throw new Error(data?.message || data?.hint || data?.error || `Supabase request failed (${response.status}).`);
-  return data;
+async function getZernioCredentialsCollection() {
+  if (zernioCredentialsCollection) return zernioCredentialsCollection;
+  const db = await getMongoDatabase();
+  zernioCredentialsCollection = db.collection("zernio_credentials");
+  await zernioCredentialsCollection.createIndex({ userId: 1 }, { unique: true });
+  return zernioCredentialsCollection;
 }
 
 async function getZernioCredential(userId) {
-  const rows = await supabaseFetch(`zernio_credentials?user_id=eq.${encodeURIComponent(String(userId))}&select=user_id,api_key_ciphertext,account_id&limit=1`, { method: "GET" });
-  return Array.isArray(rows) && rows[0] ? rows[0] : null;
+  const collection = await getZernioCredentialsCollection();
+  return collection.findOne({ userId: String(userId) });
 }
 
 function zernioError(data, fallback) {
@@ -620,7 +692,8 @@ app.post("/api/ui-theme", async (req, res) => {
       config: uiThemeDb.config
     });
   } catch (err) {
-    return res.status(500).json({ ok: false, error: err.message || "Failed to save global UI theme." });
+    console.error("Global UI theme save failed:", err.message);
+    return res.status(500).json({ ok: false, error: "Could not save the settings. Please try again later." });
   }
 });
 
@@ -629,9 +702,10 @@ app.get("/api/zernio/config", async (req, res) => {
   if (!req.userId) return res.status(401).json({ ok: false, error: "Not logged in." });
   try {
     const record = await getZernioCredential(req.userId);
-    return res.json({ ok: true, configured: Boolean(record?.api_key_ciphertext), accountId: record?.account_id || "" });
+    return res.json({ ok: true, configured: Boolean(record?.apiKeyCiphertext), accountId: record?.accountId || "" });
   } catch (err) {
-    return res.status(503).json({ ok: false, error: err.message || "Supabase credential storage is unavailable." });
+    console.error("Zernio configuration lookup failed:", err.message);
+    return res.status(503).json({ ok: false, error: "TikTok publishing is temporarily unavailable. Please try again later." });
   }
 });
 
@@ -639,17 +713,18 @@ app.get("/api/zernio/accounts", async (req, res) => {
   if (!req.userId) return res.status(401).json({ ok: false, error: "Not logged in." });
   try {
     const record = await getZernioCredential(req.userId);
-    if (!record?.api_key_ciphertext) return res.status(400).json({ ok: false, error: "Save your Zernio API key first." });
-    const data = await zernioRequest(decryptSecret(record.api_key_ciphertext), "/v1/accounts", { method: "GET" });
+    if (!record?.apiKeyCiphertext) return res.status(400).json({ ok: false, error: "Save your Zernio API key first." });
+    const data = await zernioRequest(decryptSecret(record.apiKeyCiphertext), "/v1/accounts", { method: "GET" });
     const list = Array.isArray(data) ? data : (data?.accounts || data?.data || []);
     const accounts = list.filter((item) => String(item?.platform || item?.type || "").toLowerCase() === "tiktok").map((item) => ({
       id: String(item?.id || item?._id || item?.accountId || ""),
       username: String(item?.username || item?.handle || item?.profile?.username || ""),
       name: String(item?.name || item?.displayName || item?.profile?.name || "")
     })).filter((item) => item.id);
-    return res.json({ ok: true, accounts, selectedAccountId: record.account_id || "" });
+    return res.json({ ok: true, accounts, selectedAccountId: record.accountId || "" });
   } catch (err) {
-    return res.status(Number(err.status) >= 400 && Number(err.status) < 500 ? 502 : 500).json({ ok: false, error: err.message || "Could not load TikTok accounts." });
+    console.error("TikTok account lookup failed:", err.message);
+    return res.status(Number(err.status) >= 400 && Number(err.status) < 500 ? 502 : 500).json({ ok: false, error: "Could not load TikTok accounts. Please try again later." });
   }
 });
 
@@ -658,20 +733,19 @@ app.put("/api/zernio/config", async (req, res) => {
   const apiKey = String(req.body?.apiKey || "").trim();
   const accountId = String(req.body?.accountId || "").trim();
   if (apiKey && !/^sk_[A-Za-z0-9_-]{8,}$/.test(apiKey)) return res.status(400).json({ ok: false, error: "Enter a valid Zernio API key beginning with sk_." });
-  if (!supabaseReady()) return res.status(503).json({ ok: false, error: "Supabase is not active/configured. Add SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY to the deployment environment." });
   try {
-    const existing = await getZernioCredential(req.userId);
-    if (!apiKey && !existing?.api_key_ciphertext) return res.status(400).json({ ok: false, error: "Save your Zernio API key first." });
-    const payload = { user_id: String(req.userId), account_id: accountId || existing?.account_id || null, updated_at: new Date().toISOString() };
-    if (apiKey) payload.api_key_ciphertext = encryptSecret(apiKey);
-    await supabaseFetch("zernio_credentials", {
-      method: "POST",
-      headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
-      body: JSON.stringify(payload)
-    });
-    return res.json({ ok: true, configured: true, accountId: accountId || existing?.account_id || "" });
+    const collection = await getZernioCredentialsCollection();
+    const userId = String(req.userId);
+    const existing = await collection.findOne({ userId });
+    if (!apiKey && !existing?.apiKeyCiphertext) return res.status(400).json({ ok: false, error: "Save your Zernio API key first." });
+    const savedAccountId = accountId || existing?.accountId || null;
+    const update = { accountId: savedAccountId, updatedAt: new Date() };
+    if (apiKey) update.apiKeyCiphertext = encryptSecret(apiKey);
+    await collection.updateOne({ userId }, { $set: update, $setOnInsert: { createdAt: new Date() } }, { upsert: true });
+    return res.json({ ok: true, configured: true, accountId: savedAccountId || "" });
   } catch (err) {
-    return res.status(502).json({ ok: false, error: err.message || "Could not save Zernio settings." });
+    console.error("Zernio settings save failed:", err.message);
+    return res.status(503).json({ ok: false, error: "Could not save the publishing settings. Please try again later." });
   }
 });
 
@@ -680,8 +754,8 @@ app.post("/api/zernio/post", express.raw({ type: /^video\//, limit: "500mb" }), 
   if (!Buffer.isBuffer(req.body) || req.body.length === 0) return res.status(400).json({ ok: false, error: "Optimized video body is empty." });
   try {
     const record = await getZernioCredential(req.userId);
-    if (!record?.api_key_ciphertext) return res.status(400).json({ ok: false, error: "Save your Zernio API key first." });
-    const apiKey = decryptSecret(record.api_key_ciphertext);
+    if (!record?.apiKeyCiphertext) return res.status(400).json({ ok: false, error: "Save your Zernio API key first." });
+    const apiKey = decryptSecret(record.apiKeyCiphertext);
     const contentType = String(req.headers["content-type"] || "video/mp4").split(";")[0];
     const filename = String(req.headers["x-zernio-filename"] || "optimized-video.mp4").replace(/[^a-zA-Z0-9._-]/g, "-").slice(0, 120) || "optimized-video.mp4";
     const title = String(req.headers["x-zernio-title"] || "").trim();
@@ -689,7 +763,7 @@ app.post("/api/zernio/post", express.raw({ type: /^video\//, limit: "500mb" }), 
     const content = [title, hashtags].filter(Boolean).join("\n").slice(0, 2200);
     if (!content) return res.status(400).json({ ok: false, error: "Post title or caption is required." });
 
-    let accountId = String(req.headers["x-zernio-account-id"] || record.account_id || "").trim();
+    let accountId = String(req.headers["x-zernio-account-id"] || record.accountId || "").trim();
     if (!accountId) {
       const accounts = await zernioRequest(apiKey, "/v1/accounts", { method: "GET" });
       const account = firstTikTokAccount(accounts);
@@ -726,8 +800,9 @@ app.post("/api/zernio/post", express.raw({ type: /^video\//, limit: "500mb" }), 
     });
     return res.status(201).json({ ok: true, message: created.message || "TikTok post submitted successfully.", post: created.post || created.data || created });
   } catch (err) {
+    console.error("TikTok publishing failed:", err.message);
     const status = Number(err.status) >= 400 && Number(err.status) < 500 ? 502 : 500;
-    return res.status(status).json({ ok: false, error: err.message || "TikTok Auto Post failed." });
+    return res.status(status).json({ ok: false, error: "Could not submit this post. Please check your account and try again." });
   }
 });
 
@@ -756,7 +831,7 @@ function normalizeTikTokVideo(data) {
     engine: "TikTok CDN Stream", fileSize: size > 1048576 ? `${(size / 1048576).toFixed(1)} MB` : "AUTO",
     codec: "H.264 / HEVC", region: String(d.region || "GLOBAL").toUpperCase(),
     shadowBan: Number(d.play_count || 0) > 0 ? "Clean · Indexed" : "Low Reach / Pending",
-    status: "Active · Public", bitrate, downloadUrl: d.hdplay || d.play || ""
+    status: "Active · Public", bitrate
   };
 }
 
@@ -769,7 +844,8 @@ app.get("/api/tiktok/analyze", async (req, res) => {
     if (!upstream.ok || !json || json.code !== 0 || !json.data) return res.status(502).json({ ok: false, error: json?.msg || "TikTok metadata is unavailable." });
     return res.json({ ok: true, data: normalizeTikTokVideo(json.data) });
   } catch (err) {
-    return res.status(502).json({ ok: false, error: err.message || "TikTok metadata service is unavailable." });
+    console.error("TikTok video lookup failed:", err.message);
+    return res.status(502).json({ ok: false, error: "Could not load video information. Please try again later." });
   }
 });
 
@@ -801,7 +877,8 @@ app.get("/api/tiktok/best-times", async (req, res) => {
     if (!upstream.ok || !videos.length) return res.status(404).json({ ok: false, error: `No public videos found for @${username}.` });
     return res.json({ ok: true, handle: `@${username}`, sampleSize: videos.length, windows: computeBestUploadWindows(videos) });
   } catch (err) {
-    return res.status(502).json({ ok: false, error: err.message || "TikTok creator service is unavailable." });
+    console.error("TikTok creator lookup failed:", err.message);
+    return res.status(502).json({ ok: false, error: "Could not load creator information. Please try again later." });
   }
 });
 
@@ -1292,6 +1369,17 @@ if (bot) {
   });
 }
 
-app.listen(PORT, () => {
-  console.log(`YeYintZ Auth + VIP Bot Backend running on port ${PORT}`);
-});
+async function startServer() {
+  try {
+    await initMongoPersistence();
+    app.listen(PORT, () => {
+      console.log(`Y2Z Engine v2.1 backend running on port ${PORT} with MongoDB persistence`);
+    });
+  } catch (error) {
+    console.error("Backend startup failed: MongoDB connection or initialization failed.", error.message);
+    try { if (bot) await bot.stopPolling(); } catch {}
+    process.exitCode = 1;
+  }
+}
+
+void startServer();
