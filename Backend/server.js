@@ -839,6 +839,80 @@ app.put("/api/zernio/config", async (req, res) => {
   }
 });
 
+app.post("/api/zernio/presign", async (req, res) => {
+  if (!req.userId) return res.status(401).json({ ok: false, error: "Not logged in." });
+  try {
+    const record = await getZernioCredential(req.userId);
+    if (!record?.apiKeyCiphertext) return res.status(400).json({ ok: false, error: "Save your Zernio API key first." });
+    const apiKey = decryptSecret(record.apiKeyCiphertext);
+    const filename = String(req.body?.filename || "optimized-video.mp4").replace(/[^a-zA-Z0-9._-]/g, "-").slice(0, 120) || "optimized-video.mp4";
+    const contentType = String(req.body?.contentType || "video/mp4");
+    const size = Number(req.body?.size || 0);
+    if (!Number.isFinite(size) || size <= 0) return res.status(400).json({ ok: false, error: "Invalid video size." });
+
+    const presign = await zernioRequest(apiKey, "/v1/media/presign", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ filename, contentType, size })
+    });
+    if (!presign.uploadUrl || !presign.publicUrl) {
+      throw new Error("Zernio did not return a media upload URL.");
+    }
+    return res.json({ ok: true, uploadUrl: presign.uploadUrl, publicUrl: presign.publicUrl, contentType });
+  } catch (err) {
+    console.error("Zernio presign failed:", err.message);
+    const status = Number(err.status) >= 400 && Number(err.status) < 500 ? 502 : 500;
+    return res.status(status).json({ ok: false, error: err.message || "Could not prepare TikTok upload." });
+  }
+});
+
+app.post("/api/zernio/publish", async (req, res) => {
+  if (!req.userId) return res.status(401).json({ ok: false, error: "Not logged in." });
+  try {
+    const record = await getZernioCredential(req.userId);
+    if (!record?.apiKeyCiphertext) return res.status(400).json({ ok: false, error: "Save your Zernio API key first." });
+    const apiKey = decryptSecret(record.apiKeyCiphertext);
+    const publicUrl = String(req.body?.publicUrl || "").trim();
+    if (!/^https?:\/\//i.test(publicUrl)) return res.status(400).json({ ok: false, error: "Uploaded media URL is invalid." });
+    const title = String(req.body?.title || "").trim();
+    const hashtags = String(req.body?.hashtags || "").trim();
+    const content = [title, hashtags].filter(Boolean).join("\n").slice(0, 2200);
+    if (!content) return res.status(400).json({ ok: false, error: "Post title or caption is required." });
+
+    let accountId = String(req.body?.accountId || record.accountId || "").trim();
+    if (!accountId) {
+      const accounts = await zernioRequest(apiKey, "/v1/accounts", { method: "GET" });
+      const account = firstTikTokAccount(accounts);
+      accountId = String(account?.id || account?._id || account?.accountId || "").trim();
+    }
+    if (!accountId) return res.status(400).json({ ok: false, error: "No TikTok account found in Zernio." });
+
+    const created = await zernioRequest(apiKey, "/v1/posts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Idempotency-Key": crypto.randomUUID() },
+      body: JSON.stringify({
+        content,
+        mediaItems: [{ type: "video", url: publicUrl }],
+        platforms: [{ platform: "tiktok", accountId }],
+        tiktokSettings: {
+          privacy_level: "PUBLIC_TO_EVERYONE",
+          allow_comment: true,
+          allow_duet: true,
+          allow_stitch: true,
+          content_preview_confirmed: true,
+          express_consent_given: true
+        },
+        publishNow: true
+      })
+    });
+    return res.status(201).json({ ok: true, message: created.message || "TikTok post submitted successfully.", post: created.post || created.data || created });
+  } catch (err) {
+    console.error("TikTok publish failed:", err.message);
+    const status = Number(err.status) >= 400 && Number(err.status) < 500 ? 502 : 500;
+    return res.status(status).json({ ok: false, error: err.message || "Could not submit this post." });
+  }
+});
+
 app.post("/api/zernio/post", express.raw({ type: ["video/mp4", "video/quicktime", "application/octet-stream"], limit: "500mb" }), async (req, res) => {
   if (!req.userId) return res.status(401).json({ ok: false, error: "Not logged in." });
   if (!Buffer.isBuffer(req.body) || req.body.length === 0) return res.status(400).json({ ok: false, error: "Optimized video body is empty." });
@@ -957,18 +1031,50 @@ function computeBestUploadWindows(videos) {
   return ranked.map((r) => ({ ...r, scorePct: Math.max(35, Math.round((r.avgViews / maxViews) * 100)) }));
 }
 
+async function fetchTikWmUserPosts(username) {
+  const headers = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+    "Accept": "application/json, text/plain, */*",
+    "Referer": "https://www.tikwm.com/"
+  };
+  const urls = [
+    `https://www.tikwm.com/api/user/posts?unique_id=${encodeURIComponent(username)}&count=30`,
+    `https://tikwm.com/api/user/posts?unique_id=${encodeURIComponent(username)}&count=30`
+  ];
+  let lastErr = null;
+  for (const url of urls) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+    try {
+      const upstream = await fetch(url, { headers, signal: controller.signal });
+      const json = await upstream.json().catch(() => null);
+      clearTimeout(timer);
+      if (!upstream.ok) {
+        lastErr = new Error(`TikWM returned HTTP ${upstream.status}`);
+        continue;
+      }
+      if (json && json.code === 0 && Array.isArray(json?.data?.videos)) {
+        return json.data.videos;
+      }
+      lastErr = new Error((json && json.msg) || "No public videos found.");
+    } catch (err) {
+      clearTimeout(timer);
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error("Could not reach TikTok metadata service.");
+}
+
 app.get("/api/tiktok/best-times", async (req, res) => {
   const username = String(req.query.username || "").trim().replace(/^@/, "");
   if (!/^[A-Za-z0-9._]{2,32}$/.test(username)) return res.status(400).json({ ok: false, error: "Enter a valid TikTok username." });
   try {
-    const upstream = await fetch(`https://www.tikwm.com/api/user/posts?unique_id=${encodeURIComponent(username)}&count=30`);
-    const json = await upstream.json();
-    const videos = Array.isArray(json?.data?.videos) ? json.data.videos : [];
-    if (!upstream.ok || !videos.length) return res.status(404).json({ ok: false, error: `No public videos found for @${username}.` });
+    const videos = await fetchTikWmUserPosts(username);
+    if (!videos.length) return res.status(404).json({ ok: false, error: `No public videos found for @${username}.` });
     return res.json({ ok: true, handle: `@${username}`, sampleSize: videos.length, windows: computeBestUploadWindows(videos) });
   } catch (err) {
     console.error("TikTok creator lookup failed:", err.message);
-    return res.status(502).json({ ok: false, error: "Could not load creator information. Please try again later." });
+    return res.status(502).json({ ok: false, error: err.message || "Could not load creator information. Please try again later." });
   }
 });
 
