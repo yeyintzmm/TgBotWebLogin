@@ -2,6 +2,7 @@
 
 const fs = require("fs");
 const path = require("path");
+require("dotenv").config({ path: path.join(__dirname, ".env") });
 const crypto = require("crypto");
 const express = require("express");
 const TelegramBot = require("node-telegram-bot-api");
@@ -14,7 +15,8 @@ const BOT_TOKEN = String(process.env.TELEGRAM_BOT_TOKEN || "").trim();
 const BOT_USERNAME = String(process.env.TELEGRAM_BOT_USERNAME || "").replace(/^@/, "").trim();
 const CLIENT_ID = String(process.env.TELEGRAM_CLIENT_ID || "").trim();
 const OWNER_ID = "6010873017"; // Fixed owner Telegram ID; do not override from environment.
-const SESSION_SECRET = String(process.env.SESSION_SECRET || "yeyintz-secret-key-change-me").trim();
+const SESSION_SECRET = String(process.env.SESSION_SECRET || "").trim();
+if (!SESSION_SECRET || SESSION_SECRET.length < 32) throw new Error("SESSION_SECRET must be configured and at least 32 characters long.");
 const ALLOWED_ORIGINS = new Set(
   String(process.env.ALLOWED_ORIGIN || "https://yeyintz.site,https://www.yeyintz.site")
     .split(",").map((value) => value.trim().replace(/\/+$/, "")).filter(Boolean)
@@ -22,6 +24,8 @@ const ALLOWED_ORIGINS = new Set(
 const PRIMARY_ORIGIN = Array.from(ALLOWED_ORIGINS)[0] || "https://yeyintz.site";
 const MONGODB_URI = String(process.env.MONGODB_URI || "").trim();
 const MONGODB_DB = String(process.env.MONGODB_DB || "y2z_engine").trim();
+const VIDEO_ENGINE_SECRET = String(process.env.VIDEO_ENGINE_SECRET || "").trim();
+const VIDEO_ENGINE_URL = String(process.env.VIDEO_ENGINE_URL || "").trim().replace(/\/+$/, "");
 const ZERNIO_API_BASE = "https://zernio.com/api";
 let mongoClient = null;
 let mongoConnectionPromise = null;
@@ -107,7 +111,10 @@ function snapshotObject(value) {
 
 async function readObjectCollection(collection) {
   const docs = await collection.find({}).toArray();
-  return Object.fromEntries(docs.map(({ _id, ...value }) => [String(_id), value]));
+  return Object.fromEntries(docs.map(({ _id, ...value }) => {
+    const id = String(value.id || _id);
+    return [id, { ...value, id }];
+  }));
 }
 
 async function importLegacyMap(collection, file) {
@@ -233,7 +240,7 @@ function todayUTC() {
 }
 
 const TIER_CONFIG = {
-  free: { tier: "free", tierLabel: "Free", tierMB: 150, tierRes: "1080p", tierFPS: 60, dailyLimit: 3 },
+  free: { tier: "free", tierLabel: "Free", tierMB: 90, tierRes: "1080p", tierFPS: 60, dailyLimit: 3 },
   plus: { tier: "plus", tierLabel: "Plus", tierMB: 250, tierRes: "1440p", tierFPS: 60, dailyLimit: 10 },
   pro:  { tier: "pro",  tierLabel: "Pro",  tierMB: 500, tierRes: "4K",    tierFPS: 120, dailyLimit: null }
 };
@@ -450,6 +457,12 @@ function signSession(payload) {
   return `${data}.${sig}`;
 }
 
+function signEngineTicket(payload) {
+  const data = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  const sig = crypto.createHmac("sha256", VIDEO_ENGINE_SECRET).update(data).digest("base64url");
+  return `${data}.${sig}`;
+}
+
 function verifySession(token) {
   if (!token || typeof token !== "string" || !token.includes(".")) return null;
   const [data, sig] = token.split(".");
@@ -500,6 +513,16 @@ app.use((req, _res, next) => {
   const session = verifySession(bearer || cookieToken);
   req.userId = session && session.id ? resolveCanonicalUserId(session.id) : null;
   next();
+});
+
+app.get("/api/engine-ticket", (req, res) => {
+  if (!req.userId) return res.status(401).json({ ok: false, error: "Login required." });
+  if (!VIDEO_ENGINE_SECRET || VIDEO_ENGINE_SECRET.length < 32) {
+    return res.status(503).json({ ok: false, error: "Video engine authentication is not configured." });
+  }
+  if (!VIDEO_ENGINE_URL) return res.status(503).json({ ok: false, error: "Video engine URL is not configured." });
+  const exp = Math.floor(Date.now() / 1000) + 10 * 60;
+  res.json({ ok: true, ticket: signEngineTicket({ sub: String(req.userId), exp }), expiresAt: exp, engineUrl: VIDEO_ENGINE_URL });
 });
 
 let bot = null;
@@ -749,14 +772,14 @@ app.put("/api/zernio/config", async (req, res) => {
   }
 });
 
-app.post("/api/zernio/post", express.raw({ type: /^video\//, limit: "500mb" }), async (req, res) => {
+app.post("/api/zernio/post", express.raw({ type: ["video/mp4", "video/quicktime", "application/octet-stream"], limit: "500mb" }), async (req, res) => {
   if (!req.userId) return res.status(401).json({ ok: false, error: "Not logged in." });
   if (!Buffer.isBuffer(req.body) || req.body.length === 0) return res.status(400).json({ ok: false, error: "Optimized video body is empty." });
   try {
     const record = await getZernioCredential(req.userId);
     if (!record?.apiKeyCiphertext) return res.status(400).json({ ok: false, error: "Save your Zernio API key first." });
     const apiKey = decryptSecret(record.apiKeyCiphertext);
-    const contentType = String(req.headers["content-type"] || "video/mp4").split(";")[0];
+    const contentType = "video/mp4";
     const filename = String(req.headers["x-zernio-filename"] || "optimized-video.mp4").replace(/[^a-zA-Z0-9._-]/g, "-").slice(0, 120) || "optimized-video.mp4";
     const title = String(req.headers["x-zernio-title"] || "").trim();
     const hashtags = String(req.headers["x-zernio-hashtags"] || "").trim();
@@ -944,7 +967,7 @@ app.get("/api/me", async (req, res) => {
   const rec = await syncTelegramProfilePhoto(req.userId);
   const cfg = TIER_CONFIG[rec.tier] || TIER_CONFIG.free;
   const usage = getUserUsage(req.userId);
-  const avatarUrl = buildAvatarUrl(req, rec);
+  const avatarUrl = buildAvatarUrl(req, rec) || rec.photo_url || null;
 
   res.json({
     logged_in: true,
