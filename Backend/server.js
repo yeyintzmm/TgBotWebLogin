@@ -538,7 +538,7 @@ app.get("/api/engine-ticket", (req, res) => {
   if (usage.limit !== null && Number(usage.used || 0) >= Number(usage.limit || 0)) {
     return res.status(429).json({ ok: false, error: `Daily limit reached (${usage.limit}/day). Resets at midnight UTC.` });
   }
-  const exp = Math.floor(Date.now() / 1000) + 10 * 60;
+  const exp = Math.floor(Date.now() / 1000) + 60 * 60;
   res.json({ ok: true, ticket: signEngineTicket({ sub: String(req.userId), exp }), expiresAt: exp, engineUrl: VIDEO_ENGINE_URL });
 });
 
