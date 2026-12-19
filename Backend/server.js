@@ -463,11 +463,20 @@ function signEngineTicket(payload) {
   return `${data}.${sig}`;
 }
 
+function safeEqualStrings(a, b) {
+  const bufA = Buffer.from(String(a || ""), "utf8");
+  const bufB = Buffer.from(String(b || ""), "utf8");
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
 function verifySession(token) {
   if (!token || typeof token !== "string" || !token.includes(".")) return null;
-  const [data, sig] = token.split(".");
+  const parts = token.split(".");
+  if (parts.length !== 2) return null;
+  const [data, sig] = parts;
   const expected = crypto.createHmac("sha256", SESSION_SECRET).update(data).digest("base64url");
-  if (sig !== expected) return null;
+  if (!safeEqualStrings(sig, expected)) return null;
   try {
     return JSON.parse(Buffer.from(data, "base64url").toString("utf8"));
   } catch {
@@ -483,7 +492,11 @@ function parseCookies(cookieHeader) {
     if (idx > -1) {
       const key = pair.slice(0, idx).trim();
       const val = pair.slice(idx + 1).trim();
-      list[key] = decodeURIComponent(val);
+      try {
+        list[key] = decodeURIComponent(val);
+      } catch {
+        list[key] = val;
+      }
     }
   });
   return list;
@@ -521,6 +534,10 @@ app.get("/api/engine-ticket", (req, res) => {
     return res.status(503).json({ ok: false, error: "Video engine authentication is not configured." });
   }
   if (!VIDEO_ENGINE_URL) return res.status(503).json({ ok: false, error: "Video engine URL is not configured." });
+  const usage = getUserUsage(req.userId);
+  if (usage.limit !== null && Number(usage.used || 0) >= Number(usage.limit || 0)) {
+    return res.status(429).json({ ok: false, error: `Daily limit reached (${usage.limit}/day). Resets at midnight UTC.` });
+  }
   const exp = Math.floor(Date.now() / 1000) + 10 * 60;
   res.json({ ok: true, ticket: signEngineTicket({ sub: String(req.userId), exp }), expiresAt: exp, engineUrl: VIDEO_ENGINE_URL });
 });
@@ -586,7 +603,24 @@ function verifyLegacyTelegramHash(data) {
     .join("\n");
   const secretKey = crypto.createHash("sha256").update(BOT_TOKEN).digest();
   const computed = crypto.createHmac("sha256", secretKey).update(checkString).digest("hex");
-  return computed === hash;
+  return safeEqualStrings(computed, String(hash).toLowerCase());
+}
+
+let telegramJwksCache = { keys: [], fetchedAt: 0 };
+
+async function getTelegramJwks() {
+  const now = Date.now();
+  if (telegramJwksCache.keys.length && now - telegramJwksCache.fetchedAt < 6 * 60 * 60 * 1000) {
+    return telegramJwksCache.keys;
+  }
+  const res = await fetch("https://oauth.telegram.org/.well-known/jwks.json");
+  if (!res.ok) throw new Error(`Failed to fetch Telegram JWKS (${res.status}).`);
+  const data = await res.json();
+  const keys = Array.isArray(data?.keys) ? data.keys : [];
+  if (keys.length) {
+    telegramJwksCache = { keys, fetchedAt: now };
+  }
+  return keys;
 }
 
 function decodeJwtPayload(jwt) {
@@ -594,6 +628,39 @@ function decodeJwtPayload(jwt) {
     const parts = String(jwt || "").split(".");
     if (parts.length < 2) return null;
     return JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
+  } catch {
+    return null;
+  }
+}
+
+async function verifyTelegramIdToken(jwt) {
+  try {
+    const parts = String(jwt || "").split(".");
+    if (parts.length !== 3) return null;
+    const [headerPart, payloadPart, sigPart] = parts;
+    const header = JSON.parse(Buffer.from(headerPart, "base64url").toString("utf8"));
+    const payload = JSON.parse(Buffer.from(payloadPart, "base64url").toString("utf8"));
+    if (header.alg !== "RS256") return null;
+
+    const keys = await getTelegramJwks();
+    const jwk = keys.find((k) => !header.kid || k.kid === header.kid) || null;
+    if (!jwk) return null;
+
+    const publicKey = crypto.createPublicKey({ key: jwk, format: "jwk" });
+    const verified = crypto.verify(
+      "RSA-SHA256",
+      Buffer.from(`${headerPart}.${payloadPart}`, "utf8"),
+      publicKey,
+      Buffer.from(sigPart, "base64url")
+    );
+    if (!verified) return null;
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (payload.exp && Number(payload.exp) < nowSec) return null;
+    if (payload.iss && !String(payload.iss).startsWith("https://oauth.telegram.org")) return null;
+    const expectedCid = String(CLIENT_ID || (BOT_TOKEN ? BOT_TOKEN.split(":")[0] : "")).trim();
+    if (expectedCid && payload.aud && String(payload.aud) !== expectedCid) return null;
+    return payload;
   } catch {
     return null;
   }
@@ -994,7 +1061,10 @@ app.post("/api/auth/telegram", async (req, res) => {
     let tgUser = null;
 
     if (body.id_token) {
-      const claims = decodeJwtPayload(body.id_token);
+      const claims = await verifyTelegramIdToken(body.id_token);
+      if (!claims) {
+        return res.status(401).json({ ok: false, error: "Invalid Telegram ID token." });
+      }
       tgUser = extractTgUserFromClaims(claims);
     } else if (body.code) {
       const cid = CLIENT_ID || (BOT_TOKEN ? BOT_TOKEN.split(":")[0] : "");
@@ -1012,7 +1082,7 @@ app.post("/api/auth/telegram", async (req, res) => {
         })
       });
       const tokenJson = await tokenRes.json();
-      const claims = decodeJwtPayload(tokenJson.id_token);
+      const claims = (await verifyTelegramIdToken(tokenJson.id_token)) || (tokenRes.ok ? decodeJwtPayload(tokenJson.id_token) : null);
       tgUser = extractTgUserFromClaims(claims);
       if (!tgUser) {
         return res.status(401).json({ ok: false, error: "Telegram OIDC token exchange failed." });
@@ -1028,15 +1098,6 @@ app.post("/api/auth/telegram", async (req, res) => {
         username,
         display_name: [body.first_name, body.last_name].filter(Boolean).join(" ").trim() || "Telegram User",
         photo_url: body.photo_url || null
-      };
-    } else if (body.user && body.user.id) {
-      const username = body.user.username || "";
-      tgUser = {
-        id: resolveCanonicalUserId(String(body.user.id), username),
-        oidc_sub: null,
-        username,
-        display_name: [body.user.first_name, body.user.last_name].filter(Boolean).join(" ").trim() || "Telegram User",
-        photo_url: body.user.photo_url || null
       };
     }
 
@@ -1282,7 +1343,7 @@ if (bot) {
                   { text: "⭐ Buy Plus (3,000 MMK)", callback_data: "select_plus" },
                   { text: "💎 Buy Pro (5,000 MMK)", callback_data: "select_pro" }
                 ],
-                [{ text: "🌐 Open TikTok Optimizer", url: `${ALLOWED_ORIGIN}/engine/` }]
+                [{ text: "🌐 Open TikTok Optimizer", url: `${PRIMARY_ORIGIN}/engine/` }]
               ]
             }
           }
